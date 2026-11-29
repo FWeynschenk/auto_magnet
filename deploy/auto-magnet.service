@@ -16,6 +16,7 @@
 #   - sudo systemctl restart auto-magnet
 #
 # USEFUL COMMANDS:
+#   sudo systemctl reload auto-magnet     # newer images + rebuild from this checkout
 #   sudo systemctl status auto-magnet
 #   sudo journalctl -u auto-magnet -f
 #   docker compose -f /opt/auto_magnet/docker-compose.yml logs -f auto-magnet
@@ -25,15 +26,26 @@ Description=auto_magnet + Prowlarr (Docker Compose stack)
 Requires=docker.service
 After=docker.service network-online.target
 Wants=network-online.target
+# Docker restarted (an update does that): restart the stack with it.
+PartOf=docker.service
 
 [Service]
 Type=oneshot
 RemainAfterExit=yes
 WorkingDirectory=/opt/auto_magnet
+# Start clean every time. After a Docker update and reboot, containers can
+# still point at a network Docker no longer has ("network … does not exist")
+# and won't start; removing them first means up makes new ones on a new
+# network. Data lives in the volumes, which down leaves alone (never add -v).
+# The leading '-' lets start carry on when there is nothing to remove.
+ExecStartPre=-/usr/bin/docker compose down --remove-orphans
 ExecStart=/usr/bin/docker compose up -d --remove-orphans
 ExecStop=/usr/bin/docker compose down
-ExecReload=/usr/bin/docker compose pull && /usr/bin/docker compose up -d --remove-orphans
-TimeoutStartSec=300
+# systemd runs no shell, so '&&' can't chain commands: one line each. Newer
+# Prowlarr/FlareSolverr images, and auto_magnet rebuilt from this checkout.
+ExecReload=/usr/bin/docker compose pull --ignore-buildable
+ExecReload=/usr/bin/docker compose up -d --build --remove-orphans
+TimeoutStartSec=600
 
 [Install]
 WantedBy=multi-user.target

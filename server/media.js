@@ -54,6 +54,10 @@ const VIDEO_EXT = /\.(mkv|mp4|avi|m4v|mov|wmv|webm|mpg|mpeg|m2ts|ts)$/i;
 const SUB_EXT   = /\.(srt|vtt|ass|ssa)$/i;
 const SAMPLE_RE = /(?:^|[/\\._-])sample(?:[/\\._-]|$)/i;
 const TEXT_SUB_CODECS = new Set(['subrip', 'srt', 'ass', 'ssa', 'mov_text', 'webvtt', 'text']);
+// Subtitles that are pictures, not text: Blu-ray's PGS. A browser can't show
+// them as a text track; the web player draws them itself from the track
+// copied out as a .sup. (DVD's VobSub pictures aren't drawn: still unsupported.)
+const PICTURE_SUB_CODECS = new Set(['hdmv_pgs_subtitle']);
 
 // ─── Rows ─────────────────────────────────────────────────────────────────────
 
@@ -1534,12 +1538,17 @@ function listSubtitles(media) {
       id: `s${s.index}`, source: 'embedded', stream: s.index, format: s.codec_name, lang, forced,
       label: `${LANG_NAMES[lang] || s.tags?.language || 'Unknown'}${sdh ? ' SDH' : ''}${forced ? ' (forced)' : ''} · embedded`,
       editable: false, available: TEXT_SUB_CODECS.has(s.codec_name),
+      // Drawn by the web player (see supFor). Not 'available': that means
+      // "loads as text", which is what other players (the app) rely on.
+      picture: PICTURE_SUB_CODECS.has(s.codec_name),
     });
   }
 
   // Default: the first full (not forced) track in the first wanted language.
   const wanted = wantedLanguages();
-  const def = wanted.map(w => out.find(s => s.available && !s.forced && s.lang === w)).find(Boolean);
+  const def = wanted.map(w => out.find(s => s.available && !s.forced && s.lang === w)).find(Boolean)
+    // No text track in a wanted language: a picture one in it.
+    || wanted.map(w => out.find(s => s.picture && !s.forced && s.lang === w)).find(Boolean);
   if (def) def.default = true;
   return out;
 }
@@ -1597,6 +1606,80 @@ async function vttFor(media, subId) {
   return out;
 }
 
+// ─── Picture subtitles ───────────────────────────────────────────────────────
+// A PGS track copied out of the video unchanged (-c copy), as a .sup file the
+// web player draws. Copying means reading the whole file, which for a big
+// remux takes a while: every picture track of the file is copied in the same
+// pass, once, and kept with the converted text subtitles. While that runs the
+// caller is told to come back (pending) rather than held waiting.
+
+const supJobs = new Map();   // "kind:id" → promise of that file's pass
+
+function supVersion(media) {
+  const st = fs.statSync(media.path);
+  return `${st.size}-${Math.floor(st.mtimeMs)}`;
+}
+
+function cachedSup(dir, subId) {
+  let names = [];
+  try { names = fs.readdirSync(dir); } catch (_) { return null; }
+  const hit = names.find(n => n.startsWith(`${subId}.`) && n.endsWith('.sup'));
+  return hit ? path.join(dir, hit) : null;
+}
+
+/** Copy out every picture subtitle of the video in one pass. */
+function extractPictureSubs(media) {
+  const key = `${media.kind}:${media.item_id}`;
+  if (supJobs.has(key)) return supJobs.get(key);
+  const job = (async () => {
+    const subs = listSubtitles(media).filter(s => s.picture && s.source === 'embedded');
+    if (!subs.length) return;
+    const dir = subsDir(media.kind, media.item_id);
+    fs.mkdirSync(dir, { recursive: true });
+    const version = supVersion(media);
+    const todo = subs.filter(s => !fs.existsSync(path.join(dir, `${s.id}.${version}.sup`)));
+    if (!todo.length) return;
+    const args = ['-nostdin', '-y', '-hide_banner', '-loglevel', 'error', '-i', media.path];
+    for (const s of todo) args.push('-map', `0:${s.stream}`, '-c', 'copy', '-f', 'sup', path.join(dir, `${s.id}.${version}.sup.${process.pid}.tmp`));
+    await new Promise((resolve, reject) => {
+      execFile(FFMPEG, args, { timeout: 60 * 60_000 }, (err, _o, stderr) => (err
+        ? reject(new Error(`copying picture subtitles failed: ${String(stderr || err.message).trim().split('\n').pop()}`))
+        : resolve()));
+    });
+    for (const s of todo) {
+      for (const n of fs.readdirSync(dir)) {
+        if (n.startsWith(`${s.id}.`) && n.endsWith('.sup')) fs.rmSync(path.join(dir, n), { force: true });
+      }
+      fs.renameSync(path.join(dir, `${s.id}.${version}.sup.${process.pid}.tmp`), path.join(dir, `${s.id}.${version}.sup`));
+    }
+  })().finally(() => supJobs.delete(key));
+  supJobs.set(key, job);
+  return job;
+}
+
+/**
+ * A picture subtitle as a .sup file: { file } once copied out, { pending }
+ * while the pass runs (it is started if need be). Waits up to `waitMs` first.
+ */
+async function supFor(media, subId, { waitMs = 0 } = {}) {
+  const sub = listSubtitles(media).find(s => s.id === subId);
+  if (!sub) throw Object.assign(new Error('No such subtitle'), { status: 404 });
+  if (!sub.picture) throw Object.assign(new Error('Not a picture subtitle'), { status: 415 });
+  const dir = subsDir(media.kind, media.item_id);
+  if (media.original_removed_at) {
+    const kept = cachedSup(dir, subId);
+    if (!kept) throw Object.assign(new Error('This subtitle wasn\'t kept when the original was removed'), { status: 404 });
+    return { file: kept };
+  }
+  const file = path.join(dir, `${subId}.${supVersion(media)}.sup`);
+  if (fs.existsSync(file)) return { file };
+  const job = extractPictureSubs(media);
+  const done = await Promise.race([job.then(() => true), new Promise(r => setTimeout(() => r(false), waitMs))]);
+  if (!done) return { pending: true };
+  if (!fs.existsSync(file)) throw Object.assign(new Error('This subtitle couldn\'t be copied out'), { status: 500 });
+  return { file };
+}
+
 /** The WebVTT copy of a subtitle already in the cache, whatever version it is. */
 function cachedVtt(dir, subId) {
   let names = [];
@@ -1605,10 +1688,17 @@ function cachedVtt(dir, subId) {
   return hit ? path.join(dir, hit) : null;
 }
 
-/** Convert every text subtitle ahead of time, so the first play doesn't wait. */
+/**
+ * Convert every text subtitle ahead of time, so the first play doesn't wait —
+ * and copy out the picture ones, which also keeps them once the original is
+ * removed after seeding.
+ */
 async function prewarmSubtitles(media) {
   for (const s of listSubtitles(media).filter(x => x.available)) {
     try { await vttFor(media, s.id); } catch (_) {}
+  }
+  if (listSubtitles(media).some(x => x.picture)) {
+    try { await extractPictureSubs(media); } catch (err) { log.warn(err.message, { type: media.kind, id: media.item_id }); }
   }
 }
 
@@ -1617,7 +1707,7 @@ module.exports = {
   record, locate, indexPass, enqueue, startWorker, waitingFor, DEMAND_PRIORITY, MAX_DEMAND, reserveBytes, pump,
   SOON_PRIORITY, DEMAND_TTL_MS, SOON_TTL_MS, touch, estimateBytes, roomFor, learnEstimate, expireRequests,
   dirBytes, largestWebVersions, webUsage, buildEncodeArgs, pickEncoder, webDir, gpuDecodable, touchWeb, dropUnwatched, preparesAhead, spaceStatus, spaceOk, freeBytes,
-  hlsPlayable, hlsEntry, hlsComplete, webHasAllAudio, audioRenditions, masterPlaylist, webBandwidth, cacheSize, clearWebVersions, removeWebVersion, listSubtitles, vttFor, prewarmSubtitles, cachedVtt,
+  hlsPlayable, hlsEntry, hlsComplete, webHasAllAudio, audioRenditions, masterPlaylist, webBandwidth, cacheSize, clearWebVersions, removeWebVersion, listSubtitles, vttFor, supFor, prewarmSubtitles, cachedVtt,
   videoFilesIn, subsDir, libraryRoots, recordedFor, forgetMismatch, mp4Boxes, repairInitSegments,
   normLang, langFromName, playsAsIs, replanStored, isExtraAudio, wantedLanguages, searchDisk, queue: () => rows.queue(),
 };

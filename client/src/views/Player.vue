@@ -95,6 +95,18 @@
           @pointerup="onVideoTap"
           @dblclick="toggleFullscreen"
         />
+        <SubtitleLayer
+          v-if="playing"
+          :video="video"
+          :track="activeTrack"
+          :picture-url="pictureUrl"
+          :offset="offset"
+          :crop="crop"
+          :lifted="controlsShown"
+          :size="CUE_SIZES[cue.size].pct"
+          :bg="CUE_BGS[cue.bg].css"
+          @status="subStatus = $event"
+        />
         <div v-if="playing && buffering" class="spinner" role="status" aria-label="Loading" />
         <button v-else-if="playing && isPaused" class="big-play" aria-label="Play" @mousedown.prevent @click="togglePlay">
           <svg viewBox="0 0 24 24"><path d="M8 5v14l11-7z" /></svg>
@@ -111,7 +123,7 @@
           :thumbs-url="`/api/watch/items/${props.kind}/${props.id}/thumbs.json`"
           :marks="introMarks"
           :fullscreen="isFullscreen"
-          :subs-available="!!item?.subtitles?.some(s => s.available)"
+          :subs-available="!!item?.subtitles?.some(usable)"
           :subs-on="!!subId"
           :has-next="!!item?.next"
           :crop="crop"
@@ -149,14 +161,15 @@
       <label class="sub-pick">Subtitles
         <select v-model="subId" @change="onSubMenu">
           <option value="">Off</option>
-          <option v-for="s in item.subtitles" :key="s.id" :value="s.id" :disabled="!s.available">
-            {{ s.label }}{{ s.available ? '' : ' — not supported' }}
+          <option v-for="s in item.subtitles" :key="s.id" :value="s.id" :disabled="!usable(s)">
+            {{ s.label }}{{ usable(s) ? '' : ' — not supported' }}
           </option>
         </select>
+        <span v-if="subStatus" class="small">{{ subStatus }}</span>
       </label>
 
       <!-- Subtitle look, per device: a phone, a laptop and a TV want different sizes. -->
-      <div v-if="subId" class="cue-style">
+      <div v-if="subId && !currentSub?.picture" class="cue-style">
         <button class="btn-ghost btn-sm" :aria-expanded="styleOpen" title="Subtitle size and background" @click="styleOpen = !styleOpen">Aa</button>
         <div v-if="styleOpen" class="cue-menu" role="dialog" aria-label="Subtitle look">
           <div class="cue-row">
@@ -204,6 +217,7 @@ import { ask, current as asking } from '../dialog.js';
 import { ref, computed, onMounted, onBeforeUnmount, watch as watchRef, nextTick } from 'vue';
 import { rememberSeason } from '../seasons.js';
 import PlayerControls from '../components/PlayerControls.vue';
+import SubtitleLayer from '../components/SubtitleLayer.vue';
 import { useRouter } from 'vue-router';
 import Hls from 'hls.js';
 import { watch } from '../api.js';
@@ -223,6 +237,10 @@ const resumedAt = ref(0);
 const upNext = ref(false);
 const countdown = ref(0);
 const subId = ref('');
+// Text subtitles load as text tracks; Blu-ray's picture ones (PGS) are drawn
+// from their .sup. Either can be picked.
+const usable = (s) => !!(s?.available || s?.picture);
+const subStatus = ref('');
 const offset = ref(0);
 const subBusy = ref('');
 
@@ -249,7 +267,10 @@ function applyCueStyle() {
     cueStyleEl = document.createElement('style');
     document.head.appendChild(cueStyleEl);
   }
-  cueStyleEl.textContent = `.player-page video::cue { font-size: ${CUE_SIZES[cue.value.size].pct}%; ${CUE_BGS[cue.value.bg].css} }`;
+  // Only the background: the player draws subtitles itself (SubtitleLayer);
+  // the browser does only in picture-in-picture, at its own size. A ::cue
+  // font-size isn't the same thing everywhere — Firefox reads 100% as 16 px.
+  cueStyleEl.textContent = `.player-page video::cue { ${CUE_BGS[cue.value.bg].css} }`;
   try { localStorage.setItem(CUE_KEY, JSON.stringify(cue.value)); } catch (_) {}
 }
 watchRef(cue, applyCueStyle, { deep: true, immediate: true });
@@ -279,6 +300,7 @@ let attachedUrl = null;
 let subVersion = Date.now();
 
 const currentSub = computed(() => item.value?.subtitles.find(s => s.id === subId.value) || null);
+const pictureUrl = computed(() => (currentSub.value?.picture ? currentSub.value.picture_url : null));
 
 const gbText = (b) => (b == null ? '?' : `${(b / 1e9).toFixed(1)} GB`);
 const sizeText = (b) => (b >= 1e9 ? gbText(b) : `${Math.max(1, Math.round((b || 0) / 1e6))} MB`);
@@ -322,6 +344,8 @@ async function load() {
   resumedAt.value = 0;
   offset.value = 0;
   lastReported = -1;
+  subStatus.value = '';
+  activeTrack.value = null;
   try {
     item.value = await watch.item(props.kind, props.id, { play: true });
   } catch (err) {
@@ -553,6 +577,11 @@ function selectSub() {
 }
 
 let shownTrack = null;
+// The text track the player draws (SubtitleLayer). It is 'hidden' to the
+// browser — loaded, but not drawn by it — except in picture-in-picture and
+// an iPhone's own full screen, where only the browser can draw.
+const activeTrack = ref(null);
+const subMode = ref('hidden');
 // Until then, a track turning on is the browser's doing, not the viewer's.
 let ownChoiceUntil = 0;
 
@@ -563,10 +592,17 @@ function trackFor(id) {
 /** Every text track off but this one: captions in the video stream and the browser's CC menu included. */
 function showOnly(track) {
   for (const t of [...(video.value?.textTracks || [])]) {
-    const mode = t === track ? 'showing' : 'disabled';
+    const mode = t === track ? subMode.value : 'disabled';
     if (t.mode !== mode) t.mode = mode;
   }
   shownTrack = track;
+  activeTrack.value = track;
+}
+
+/** Picture-in-picture (and an iPhone's own full screen) shows no page: the browser draws the subtitles there. */
+function onBrowserDraws(e) {
+  subMode.value = /^(enter|webkitbegin)/.test(e.type) ? 'showing' : 'hidden';
+  showOnly(shownTrack);
 }
 
 /**
@@ -578,7 +614,8 @@ function showOnly(track) {
 function onTextTracksChange() {
   const v = video.value;
   if (!v) return;
-  const showing = [...v.textTracks].filter(t => t.mode === 'showing');
+  // On: drawn by the browser ('showing') or by the player ('hidden').
+  const showing = [...v.textTracks].filter(t => t.mode !== 'disabled');
   // Tracks just (re)built: the browser picks one by its own language
   // preferences as they arrive. That isn't a choice — the menu's stands.
   if (Date.now() < ownChoiceUntil) {
@@ -588,13 +625,18 @@ function onTextTracksChange() {
   }
   if (showing.length === 0) {
     shownTrack = null;
-    if (subId.value) subId.value = '';
+    activeTrack.value = null;
+    // A picture subtitle has no text track: off is right for it.
+    if (subId.value && !currentSub.value?.picture) subId.value = '';
     return;
   }
   const pick = showing.find(t => t !== shownTrack) || showing[0];
   for (const t of showing) if (t !== pick) t.mode = 'disabled';
+  // Turned on by the browser: drawn by the player, not twice.
+  if (pick.mode !== subMode.value) pick.mode = subMode.value;
   if (pick === shownTrack) return;
   shownTrack = pick;
+  activeTrack.value = pick;
   const id = [...v.querySelectorAll('track')].find(el => el.track === pick)?.dataset.id || '';
   if (id !== subId.value) {
     subId.value = id;
@@ -1024,7 +1066,7 @@ function toggleSubs() {
   const subs = item.value?.subtitles || [];
   if (subId.value) { lastSubId = subId.value; subId.value = ''; }
   else {
-    const s = subs.find(x => x.id === lastSubId && x.available) || subs.find(x => x.default && x.available) || subs.find(x => x.available);
+    const s = subs.find(x => x.id === lastSubId && usable(x)) || subs.find(x => x.default && usable(x)) || subs.find(usable);
     if (!s) return;
     subId.value = s.id;
   }
@@ -1171,6 +1213,7 @@ onMounted(() => {
   document.addEventListener('fullscreenchange', onFullscreenChange);
   restoreVolume();
   video.value?.textTracks.addEventListener('change', onTextTracksChange);
+  for (const e of ['enterpictureinpicture', 'leavepictureinpicture', 'webkitbeginfullscreen', 'webkitendfullscreen']) video.value?.addEventListener(e, onBrowserDraws);
   video.value?.addEventListener('play', startAudio);
   document.addEventListener('pointerdown', startAudio, true);
   document.addEventListener('keydown', startAudio, true);
@@ -1224,18 +1267,8 @@ watchRef(() => [props.kind, props.id], load);
 /* clip-path is applied before the scale: an eighth off each side, enlarged by
    a third, is exactly the space the video had. */
 .screen.crop-zoom .video { object-fit: contain; transform: scale(1.3333); clip-path: inset(12.5%); }
-/* Subtitles keep a little room from the bottom edge, sit above the control
-   bar while it shows, and drop back down when it fades. (Chrome, Edge,
-   Safari; Firefox keeps them where they are.) */
-.screen .video::-webkit-media-text-track-container { transition: transform .2s; transform: translateY(-5%); }
-.screen:not(.idle) .video::-webkit-media-text-track-container { transform: translateY(-72px); }
-.screen.fs:not(.idle) .video::-webkit-media-text-track-container { transform: translateY(-104px); }
-/* Zoom enlarges the subtitles with the picture: they are shrunk back by as
-   much, so they stay their size and on the screen. (Firefox can't, and shows
-   them zoomed.) */
-.screen.crop-zoom .video::-webkit-media-text-track-container { transform: scale(.75) translateY(-5%); }
-.screen.crop-zoom:not(.idle) .video::-webkit-media-text-track-container { transform: scale(.75) translateY(-72px); }
-.screen.crop-zoom.fs:not(.idle) .video::-webkit-media-text-track-container { transform: scale(.75) translateY(-104px); }
+/* Subtitles: drawn by SubtitleLayer — sized from the picture, kept inside
+   it, above the control bar while it shows, in every browser. */
 .big-play {
   position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%); z-index: 2;
   width: 72px; height: 72px; border-radius: 50%; border: 0; padding: 0;

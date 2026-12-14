@@ -207,6 +207,7 @@ router.get('/items/:kind/:id', wrap(async (req) => {
   // their own language lists.
   const tracks = prefs.forPlayer(req.user, item, m ? media.listSubtitles(m).map(({ file, stream, ...s }) => ({
     ...s, url: s.available ? `${base(kind, id)}/subtitles/${s.id}.vtt` : null,
+    picture_url: s.picture ? `${base(kind, id)}/subtitles/${s.id}.sup` : null,
   })) : []);
   return {
     ...summary(item, prog),
@@ -402,6 +403,7 @@ router.get('/items/:kind/:id/subtitles', wrap(async (req) => {
   const m = await media.locate(kind, id);
   return media.listSubtitles(m).map(({ file, stream, ...s }) => ({
     ...s, url: s.available ? `${base(kind, id)}/subtitles/${s.id}.vtt` : null,
+    picture_url: s.picture ? `${base(kind, id)}/subtitles/${s.id}.sup` : null,
   }));
 }));
 
@@ -419,6 +421,20 @@ router.get('/items/:kind/:id/subtitles/:sub.vtt', wrap(async (req, res) => {
     return res.send(st.toVtt(st.transform(st.parse(fs.readFileSync(file, 'utf8')), { offsetMs: Math.round(offset) })));
   }
   await new Promise((resolve) => res.sendFile(file, { cacheControl: false }, () => resolve()));
+}));
+
+/**
+ * A picture subtitle (PGS) for the web player to draw: 202 { pending } while
+ * it is still being copied out of the video — ask again in a few seconds.
+ */
+router.get('/items/:kind/:id/subtitles/:sub.sup', wrap(async (req, res) => {
+  const { kind, id } = params(req);
+  const m = await media.locate(kind, id);
+  const r = await media.supFor(m, req.params.sub, { waitMs: 8000 });
+  if (r.pending) { res.set('Cache-Control', 'no-store'); return res.status(202).json({ pending: true }); }
+  res.type('application/octet-stream');
+  res.set('Cache-Control', 'private, max-age=3600');
+  await new Promise((resolve) => res.sendFile(r.file, { cacheControl: false }, () => resolve()));
 }));
 
 async function editableSub(req) {

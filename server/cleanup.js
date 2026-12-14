@@ -139,6 +139,16 @@ async function keepSubtitles(row) {
   const kept = [], files = [];
   for (const s of media.listSubtitles(row)) {
     if (s.source === 'file') files.push(s.file);
+    if (s.picture) {
+      // A picture subtitle: copied out as .sup before the original goes.
+      try {
+        const r = await media.supFor(row, s.id, { waitMs: 60 * 60_000 });
+        if (r.file) { const { file, stream, ...rest } = s; kept.push(rest); }
+      } catch (err) {
+        log.warn(`subtitle ${s.label} not kept: ${err.message}`, { type: row.kind, id: row.item_id });
+      }
+      continue;
+    }
     if (!s.available) continue;
     try {
       await media.vttFor(row, s.id);

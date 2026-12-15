@@ -30,7 +30,7 @@ test('a picture is taken a third of the way in, from keyframes, tone-mapped only
   assert.ok(!a.join(' ').includes('tonemap'));
   assert.ok(!tries[1].includes('-skip_frame') && tries[1].includes('-ss'), 'then any frame there');
   assert.ok(!tries[2].includes('-ss'), 'then the first frame');
-  assert.match(thumbs.stillArgs('/v.mkv', '/o.jpg', { duration: 2700, hdr: true })[0].join(' '), /tonemap=tonemap=hable/);
+  assert.match(thumbs.stillArgs('/v.mkv', '/o.jpg', { duration: 2700, hdr: true })[0].join(' '), /tonemap=tonemap=mobius/);
 });
 
 const until = async (fn, ms = 30000) => {

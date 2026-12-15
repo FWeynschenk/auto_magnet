@@ -663,7 +663,16 @@ function removeWebVersion(kind, id) {
  * it may use the disk space kept back for on-demand work.
  */
 function enqueue(kind, id, { priority = 0 } = {}) {
-  const r = rows.get(kind, id);
+  let r = rows.get(kind, id);
+  if (priority >= SOON_PRIORITY && lookOutdated(r)) {
+    // Made with the old HDR conversion, which came out too dark: made again
+    // now someone wants it. (Its subtitles stay: only the video goes.)
+    forgetSize(kind, id);
+    fs.rmSync(webDir(kind, id), { recursive: true, force: true });
+    rows.update(kind, id, { web_state: 'none', web_progress: 0, web_error: null });
+    log.info(`${kind} #${id}: web version made again — HDR is converted brighter now`, { type: kind, id });
+    r = rows.get(kind, id);
+  }
   if (!r || !['remux', 'transcode'].includes(r.plan)) return r;
   if (priority >= SOON_PRIORITY) touch(kind, id);
   if (r.web_state === 'ready') return r;
@@ -726,8 +735,26 @@ function scaledSize(video, maxHeight) {
   return { w: Math.round(video.width * maxHeight / video.height / 2) * 2, h: maxHeight };
 }
 
-/** HDR → SDR (Hable), on the CPU: zimg, threaded per slice in ffmpeg 5.1. */
-const TONEMAP = ['format=gbrpf32le', 'zscale=p=bt709', 'tonemap=tonemap=hable:desat=0', 'zscale=t=bt709:m=bt709:r=tv'];
+/**
+ * HDR → SDR, on the CPU: zimg, threaded per slice in ffmpeg 5.1. Mobius:
+ * shadows and midtones as they are (up to the 'param' knee), only the
+ * highlights above it pressed down. It used to be Hable, which darkens
+ * everything to make room for highlights — measured on a ramp, 20 nits came
+ * out at 91 of 255 where SDR has 111, and 50 nits at 122 where SDR has 171:
+ * every HDR show looked a tad dark. (Mobius: 128 and 174.)
+ */
+const TONEMAP = ['format=gbrpf32le', 'zscale=p=bt709', 'tonemap=tonemap=mobius:desat=0', 'zscale=t=bt709:m=bt709:r=tv'];
+// Which HDR conversion a web version was made with (media_files.web_look).
+// One made with another is made again the next time it is wanted.
+const HDR_LOOK = 'mobius';
+
+/** A ready web version of an HDR video, made with an older HDR conversion. */
+function lookOutdated(r) {
+  if (!r || r.plan !== 'transcode' || r.web_state !== 'ready' || r.web_look === HDR_LOOK) return false;
+  let info = null;
+  try { info = JSON.parse(r.probe); } catch (_) { return false; }
+  return isHdr(mainVideo(info?.streams || []));
+}
 
 /**
  * ffmpeg arguments for one web version. Pure, so the decisions in it can be
@@ -1111,6 +1138,7 @@ async function encode(job, opts = {}) {
   }));
   rows.update(kind, id, { web_state: 'encoding', web_progress: 0, web_error: null, web_encoder: encoder,
     web_gen: (Number(job.web_gen) || 0) + 1,
+    web_look: job.plan === 'transcode' && isHdr(mainVideo(info.streams)) ? HDR_LOOK : null,
     web_codec: webCodecOf(job.plan, info, codec) });
   const started = Date.now();
   const label = `${kind} #${id}`;
@@ -1748,7 +1776,7 @@ module.exports = {
   record, locate, indexPass, enqueue, startWorker, waitingFor, DEMAND_PRIORITY, MAX_DEMAND, reserveBytes, pump,
   SOON_PRIORITY, DEMAND_TTL_MS, SOON_TTL_MS, touch, estimateBytes, roomFor, learnEstimate, expireRequests,
   dirBytes, largestWebVersions, webUsage, buildEncodeArgs, pickEncoder, webDir, gpuDecodable, touchWeb, dropUnwatched, preparesAhead, spaceStatus, spaceOk, freeBytes,
-  hlsPlayable, hlsEntry, hlsComplete, webHasAllAudio, audioRenditions, masterPlaylist, webBandwidth, cacheSize, clearWebVersions, removeWebVersion, listSubtitles, vttFor, supFor, prewarmSubtitles, cachedVtt,
+  hlsPlayable, hlsEntry, hlsComplete, webHasAllAudio, audioRenditions, masterPlaylist, webBandwidth, cacheSize, clearWebVersions, removeWebVersion, lookOutdated, listSubtitles, vttFor, supFor, prewarmSubtitles, cachedVtt,
   videoFilesIn, subsDir, libraryRoots, recordedFor, forgetMismatch, mp4Boxes, repairInitSegments,
   normLang, langFromName, playsAsIs, replanStored, isExtraAudio, wantedLanguages, searchDisk, queue: () => rows.queue(),
 };

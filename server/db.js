@@ -229,6 +229,9 @@ const migrations = [
   // playback URL, so a browser that cached the pieces of the old one (they are
   // served as immutable) can never mix them into the new one.
   'ALTER TABLE media_files ADD COLUMN web_gen INTEGER DEFAULT 0',
+  // Which HDR conversion made the web version (media.HDR_LOOK): one made with
+  // an older one is made again when next wanted.
+  'ALTER TABLE media_files ADD COLUMN web_look TEXT',
   // The release a download came from (shown, so a wrong one is easy to spot),
   // and releases someone marked as the wrong video: never picked again for
   // that item, whatever else Redo resets.

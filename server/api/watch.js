@@ -140,7 +140,7 @@ router.get('/shows/:id', wrap((req) => {
  * version as an on-demand job. A no-op for files that play as they are.
  */
 function wantNow(kind, id, m) {
-  if (m && ['none', 'queued', 'encoding'].includes(m.web_state) && ['remux', 'transcode'].includes(m.plan)) {
+  if (m && (['none', 'queued', 'encoding'].includes(m.web_state) || media.lookOutdated(m)) && ['remux', 'transcode'].includes(m.plan)) {
     return media.enqueue(kind, id, { priority: media.DEMAND_PRIORITY });
   }
   return m;

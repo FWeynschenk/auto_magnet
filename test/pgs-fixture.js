@@ -2,7 +2,8 @@
 
 // A tiny PGS (Blu-ray picture subtitle) stream, built by hand — ffmpeg can't
 // encode PGS, so tests have no other way to get one. Each cue is a solid
-// rectangle in palette colour 1, shown from `start` to `end` (seconds).
+// rectangle (or, with shape: 'disc', a circle) in palette colour 1 — white,
+// in TV range (Y 235) as on a disc — shown from `start` to `end` (seconds).
 
 function segment(type, pts, data) {
   const head = Buffer.alloc(13);
@@ -28,9 +29,26 @@ function pds() {
   return Buffer.from([0, 0, 1, 235, 128, 128, 255]);
 }
 
-function ods(w, h) {
-  const line = Buffer.from([0x00, 0xC0 | (w >> 8), w & 0xff, 0x01, 0x00, 0x00]);   // w pixels of colour 1, end of line
-  const rle = Buffer.concat(Array(h).fill(line));
+/** A run of `n` pixels of `colour`, run-length coded as PGS does. */
+function run(n, colour) {
+  if (n <= 0) return Buffer.alloc(0);
+  if (colour === 0) return n < 64 ? Buffer.from([0x00, n]) : Buffer.from([0x00, 0x40 | (n >> 8), n & 0xff]);
+  return n < 64 ? Buffer.from([0x00, 0x80 | n, colour]) : Buffer.from([0x00, 0xC0 | (n >> 8), n & 0xff, colour]);
+}
+
+function ods(w, h, shape = 'box') {
+  const rows = [];
+  for (let y = 0; y < h; y++) {
+    // A box: every pixel colour 1. A disc: colour 1 inside the circle, clear outside.
+    let from = 0, to = w;
+    if (shape === 'disc') {
+      const r = Math.min(w, h) / 2, dy = y + 0.5 - h / 2;
+      const half = Math.sqrt(Math.max(0, r * r - dy * dy));
+      from = Math.round(w / 2 - half); to = Math.round(w / 2 + half);
+    }
+    rows.push(run(from, 0), run(to - from, 1), run(w - to, 0), Buffer.from([0x00, 0x00]));
+  }
+  const rle = Buffer.concat(rows);
   const len = rle.length + 4;
   return Buffer.concat([u16(0), Buffer.from([0, 0xC0, (len >> 16) & 0xff, (len >> 8) & 0xff, len & 0xff]), u16(w), u16(h), rle]);
 }
@@ -43,7 +61,7 @@ function makeSup(cues, { width = 1280, height = 720 } = {}) {
     parts.push(segment(0x16, c.start, pcs(width, height, n++, 0x80, [{ x: c.x, y: c.y }])));
     parts.push(segment(0x17, c.start, wds(c.x, c.y, c.w, c.h)));
     parts.push(segment(0x14, c.start, pds()));
-    parts.push(segment(0x15, c.start, ods(c.w, c.h)));
+    parts.push(segment(0x15, c.start, ods(c.w, c.h, c.shape)));
     parts.push(segment(0x80, c.start, Buffer.alloc(0)));
     // Cleared at its end: a composition with no objects.
     parts.push(segment(0x16, c.end, pcs(width, height, n++, 0x00, [])));

@@ -431,7 +431,7 @@ router.get('/items/:kind/:id/subtitles/:sub.sup', wrap(async (req, res) => {
   const { kind, id } = params(req);
   const m = await media.locate(kind, id);
   const r = await media.supFor(m, req.params.sub, { waitMs: 8000 });
-  if (r.pending) { res.set('Cache-Control', 'no-store'); return res.status(202).json({ pending: true }); }
+  if (r.pending) { res.set('Cache-Control', 'no-store'); return res.status(202).json({ pending: true, progress: r.progress || 0 }); }
   res.type('application/octet-stream');
   res.set('Cache-Control', 'private, max-age=3600');
   await new Promise((resolve) => res.sendFile(r.file, { cacheControl: false }, () => resolve()));

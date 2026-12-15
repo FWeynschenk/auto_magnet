@@ -1613,7 +1613,9 @@ async function vttFor(media, subId) {
 // pass, once, and kept with the converted text subtitles. While that runs the
 // caller is told to come back (pending) rather than held waiting.
 
-const supJobs = new Map();   // "kind:id" → promise of that file's pass
+const supJobs = new Map();     // "kind:id" → { promise, progress } of that file's pass
+const supFailed = new Map();   // "kind:id" → { message, at }: not tried again for a while
+const SUP_RETRY_MS = 15 * 60_000;
 
 function supVersion(media) {
   const st = fs.statSync(media.path);
@@ -1627,39 +1629,68 @@ function cachedSup(dir, subId) {
   return hit ? path.join(dir, hit) : null;
 }
 
-/** Copy out every picture subtitle of the video in one pass. */
+/**
+ * Copy out every picture subtitle of the video in one pass. Returns the
+ * running pass ({ promise, progress 0–1 }), or null when there is nothing to
+ * do. A failed pass is logged once and not tried again for a while — the
+ * player asks every few seconds, and must not start it over each time.
+ */
 function extractPictureSubs(media) {
   const key = `${media.kind}:${media.item_id}`;
   if (supJobs.has(key)) return supJobs.get(key);
-  const job = (async () => {
-    const subs = listSubtitles(media).filter(s => s.picture && s.source === 'embedded');
-    if (!subs.length) return;
-    const dir = subsDir(media.kind, media.item_id);
-    fs.mkdirSync(dir, { recursive: true });
-    const version = supVersion(media);
-    const todo = subs.filter(s => !fs.existsSync(path.join(dir, `${s.id}.${version}.sup`)));
-    if (!todo.length) return;
-    const args = ['-nostdin', '-y', '-hide_banner', '-loglevel', 'error', '-i', media.path];
+  const subs = listSubtitles(media).filter(s => s.picture && s.source === 'embedded');
+  if (!subs.length) return null;
+  const dir = subsDir(media.kind, media.item_id);
+  fs.mkdirSync(dir, { recursive: true });
+  const version = supVersion(media);
+  const todo = subs.filter(s => !fs.existsSync(path.join(dir, `${s.id}.${version}.sup`)));
+  if (!todo.length) return null;
+  let duration = Number(media.duration) || 0;
+  if (!duration) { try { duration = Number(JSON.parse(media.probe)?.format?.duration) || 0; } catch (_) {} }
+
+  const job = { progress: 0, promise: null };
+  job.promise = new Promise((resolve, reject) => {
+    const args = ['-nostdin', '-y', '-hide_banner', '-loglevel', 'error', '-progress', 'pipe:1', '-nostats', '-i', media.path];
     for (const s of todo) args.push('-map', `0:${s.stream}`, '-c', 'copy', '-f', 'sup', path.join(dir, `${s.id}.${version}.sup.${process.pid}.tmp`));
-    await new Promise((resolve, reject) => {
-      execFile(FFMPEG, args, { timeout: 60 * 60_000 }, (err, _o, stderr) => (err
-        ? reject(new Error(`copying picture subtitles failed: ${String(stderr || err.message).trim().split('\n').pop()}`))
-        : resolve()));
+    const p = spawn(FFMPEG, args, { stdio: ['ignore', 'pipe', 'pipe'] });
+    let err = '';
+    let out = '';
+    p.stdout.on('data', (d) => {
+      out = (out + d).slice(-4000);
+      const m = out.match(/out_time_(?:us|ms)=(\d+)\s*$/m) || [...out.matchAll(/out_time_(?:us|ms)=(\d+)/g)].pop();
+      if (m && duration) job.progress = Math.min(0.99, Number(m[1]) / 1e6 / duration);
     });
-    for (const s of todo) {
-      for (const n of fs.readdirSync(dir)) {
-        if (n.startsWith(`${s.id}.`) && n.endsWith('.sup')) fs.rmSync(path.join(dir, n), { force: true });
-      }
-      fs.renameSync(path.join(dir, `${s.id}.${version}.sup.${process.pid}.tmp`), path.join(dir, `${s.id}.${version}.sup`));
-    }
-  })().finally(() => supJobs.delete(key));
+    p.stderr.on('data', (d) => { err = (err + d).slice(-2000); });
+    const timer = setTimeout(() => p.kill('SIGKILL'), 60 * 60_000);
+    p.on('error', (e) => { clearTimeout(timer); reject(e); });
+    p.on('close', (code) => {
+      clearTimeout(timer);
+      if (code !== 0) return reject(new Error(`copying picture subtitles failed: ${err.trim().split('\n').pop() || `ffmpeg exited ${code}`}`));
+      try {
+        for (const s of todo) {
+          for (const n of fs.readdirSync(dir)) {
+            if (n.startsWith(`${s.id}.`) && n.endsWith('.sup')) fs.rmSync(path.join(dir, n), { force: true });
+          }
+          fs.renameSync(path.join(dir, `${s.id}.${version}.sup.${process.pid}.tmp`), path.join(dir, `${s.id}.${version}.sup`));
+        }
+        resolve();
+      } catch (e) { reject(e); }
+    });
+  }).then(() => { supFailed.delete(key); }, (e) => {
+    supFailed.set(key, { message: e.message, at: Date.now() });
+    log.warn(e.message, { type: media.kind, id: media.item_id });
+    for (const s of todo) fs.rmSync(path.join(dir, `${s.id}.${version}.sup.${process.pid}.tmp`), { force: true });
+    throw e;
+  }).finally(() => supJobs.delete(key));
+  job.promise.catch(() => {});   // handled through supFailed; nobody may be waiting any more
   supJobs.set(key, job);
   return job;
 }
 
 /**
- * A picture subtitle as a .sup file: { file } once copied out, { pending }
- * while the pass runs (it is started if need be). Waits up to `waitMs` first.
+ * A picture subtitle as a .sup file: { file } once copied out, { pending,
+ * progress } while the pass runs (it is started if need be). Waits up to
+ * `waitMs` first.
  */
 async function supFor(media, subId, { waitMs = 0 } = {}) {
   const sub = listSubtitles(media).find(s => s.id === subId);
@@ -1673,9 +1704,19 @@ async function supFor(media, subId, { waitMs = 0 } = {}) {
   }
   const file = path.join(dir, `${subId}.${supVersion(media)}.sup`);
   if (fs.existsSync(file)) return { file };
+  const key = `${media.kind}:${media.item_id}`;
+  const failed = supFailed.get(key);
+  if (failed && !supJobs.has(key) && Date.now() - failed.at < SUP_RETRY_MS) {
+    throw Object.assign(new Error(`These subtitles couldn't be copied out of the video: ${failed.message.replace(/^copying picture subtitles failed: /, '')}`), { status: 500 });
+  }
   const job = extractPictureSubs(media);
-  const done = await Promise.race([job.then(() => true), new Promise(r => setTimeout(() => r(false), waitMs))]);
-  if (!done) return { pending: true };
+  if (job) {
+    const done = await Promise.race([job.promise.then(() => true, () => true), new Promise(r => setTimeout(() => r(false), waitMs))]);
+    if (!done) return { pending: true, progress: job.progress };
+    if (supFailed.has(key) && !fs.existsSync(file)) {
+      throw Object.assign(new Error(`These subtitles couldn't be copied out of the video: ${supFailed.get(key).message.replace(/^copying picture subtitles failed: /, '')}`), { status: 500 });
+    }
+  }
   if (!fs.existsSync(file)) throw Object.assign(new Error('This subtitle couldn\'t be copied out'), { status: 500 });
   return { file };
 }
@@ -1698,7 +1739,7 @@ async function prewarmSubtitles(media) {
     try { await vttFor(media, s.id); } catch (_) {}
   }
   if (listSubtitles(media).some(x => x.picture)) {
-    try { await extractPictureSubs(media); } catch (err) { log.warn(err.message, { type: media.kind, id: media.item_id }); }
+    try { await extractPictureSubs(media)?.promise; } catch (_) { /* logged by the pass */ }
   }
 }
 

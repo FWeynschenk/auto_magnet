@@ -140,7 +140,7 @@ router.get('/shows/:id', wrap((req) => {
  * version as an on-demand job. A no-op for files that play as they are.
  */
 function wantNow(kind, id, m) {
-  if (m && ['none', 'queued', 'encoding'].includes(m.web_state) && ['remux', 'transcode'].includes(m.plan)) {
+  if (m && (['none', 'queued', 'encoding'].includes(m.web_state) || media.lookOutdated(m)) && ['remux', 'transcode'].includes(m.plan)) {
     return media.enqueue(kind, id, { priority: media.DEMAND_PRIORITY });
   }
   return m;
@@ -431,7 +431,7 @@ router.get('/items/:kind/:id/subtitles/:sub.sup', wrap(async (req, res) => {
   const { kind, id } = params(req);
   const m = await media.locate(kind, id);
   const r = await media.supFor(m, req.params.sub, { waitMs: 8000 });
-  if (r.pending) { res.set('Cache-Control', 'no-store'); return res.status(202).json({ pending: true }); }
+  if (r.pending) { res.set('Cache-Control', 'no-store'); return res.status(202).json({ pending: true, progress: r.progress || 0 }); }
   res.type('application/octet-stream');
   res.set('Cache-Control', 'private, max-age=3600');
   await new Promise((resolve) => res.sendFile(r.file, { cacheControl: false }, () => resolve()));

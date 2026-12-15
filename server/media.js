@@ -663,7 +663,16 @@ function removeWebVersion(kind, id) {
  * it may use the disk space kept back for on-demand work.
  */
 function enqueue(kind, id, { priority = 0 } = {}) {
-  const r = rows.get(kind, id);
+  let r = rows.get(kind, id);
+  if (priority >= SOON_PRIORITY && lookOutdated(r)) {
+    // Made with the old HDR conversion, which came out too dark: made again
+    // now someone wants it. (Its subtitles stay: only the video goes.)
+    forgetSize(kind, id);
+    fs.rmSync(webDir(kind, id), { recursive: true, force: true });
+    rows.update(kind, id, { web_state: 'none', web_progress: 0, web_error: null });
+    log.info(`${kind} #${id}: web version made again — HDR is converted brighter now`, { type: kind, id });
+    r = rows.get(kind, id);
+  }
   if (!r || !['remux', 'transcode'].includes(r.plan)) return r;
   if (priority >= SOON_PRIORITY) touch(kind, id);
   if (r.web_state === 'ready') return r;
@@ -726,8 +735,26 @@ function scaledSize(video, maxHeight) {
   return { w: Math.round(video.width * maxHeight / video.height / 2) * 2, h: maxHeight };
 }
 
-/** HDR → SDR (Hable), on the CPU: zimg, threaded per slice in ffmpeg 5.1. */
-const TONEMAP = ['format=gbrpf32le', 'zscale=p=bt709', 'tonemap=tonemap=hable:desat=0', 'zscale=t=bt709:m=bt709:r=tv'];
+/**
+ * HDR → SDR, on the CPU: zimg, threaded per slice in ffmpeg 5.1. Mobius:
+ * shadows and midtones as they are (up to the 'param' knee), only the
+ * highlights above it pressed down. It used to be Hable, which darkens
+ * everything to make room for highlights — measured on a ramp, 20 nits came
+ * out at 91 of 255 where SDR has 111, and 50 nits at 122 where SDR has 171:
+ * every HDR show looked a tad dark. (Mobius: 128 and 174.)
+ */
+const TONEMAP = ['format=gbrpf32le', 'zscale=p=bt709', 'tonemap=tonemap=mobius:desat=0', 'zscale=t=bt709:m=bt709:r=tv'];
+// Which HDR conversion a web version was made with (media_files.web_look).
+// One made with another is made again the next time it is wanted.
+const HDR_LOOK = 'mobius';
+
+/** A ready web version of an HDR video, made with an older HDR conversion. */
+function lookOutdated(r) {
+  if (!r || r.plan !== 'transcode' || r.web_state !== 'ready' || r.web_look === HDR_LOOK) return false;
+  let info = null;
+  try { info = JSON.parse(r.probe); } catch (_) { return false; }
+  return isHdr(mainVideo(info?.streams || []));
+}
 
 /**
  * ffmpeg arguments for one web version. Pure, so the decisions in it can be
@@ -1111,6 +1138,7 @@ async function encode(job, opts = {}) {
   }));
   rows.update(kind, id, { web_state: 'encoding', web_progress: 0, web_error: null, web_encoder: encoder,
     web_gen: (Number(job.web_gen) || 0) + 1,
+    web_look: job.plan === 'transcode' && isHdr(mainVideo(info.streams)) ? HDR_LOOK : null,
     web_codec: webCodecOf(job.plan, info, codec) });
   const started = Date.now();
   const label = `${kind} #${id}`;
@@ -1613,7 +1641,9 @@ async function vttFor(media, subId) {
 // pass, once, and kept with the converted text subtitles. While that runs the
 // caller is told to come back (pending) rather than held waiting.
 
-const supJobs = new Map();   // "kind:id" → promise of that file's pass
+const supJobs = new Map();     // "kind:id" → { promise, progress } of that file's pass
+const supFailed = new Map();   // "kind:id" → { message, at }: not tried again for a while
+const SUP_RETRY_MS = 15 * 60_000;
 
 function supVersion(media) {
   const st = fs.statSync(media.path);
@@ -1627,39 +1657,68 @@ function cachedSup(dir, subId) {
   return hit ? path.join(dir, hit) : null;
 }
 
-/** Copy out every picture subtitle of the video in one pass. */
+/**
+ * Copy out every picture subtitle of the video in one pass. Returns the
+ * running pass ({ promise, progress 0–1 }), or null when there is nothing to
+ * do. A failed pass is logged once and not tried again for a while — the
+ * player asks every few seconds, and must not start it over each time.
+ */
 function extractPictureSubs(media) {
   const key = `${media.kind}:${media.item_id}`;
   if (supJobs.has(key)) return supJobs.get(key);
-  const job = (async () => {
-    const subs = listSubtitles(media).filter(s => s.picture && s.source === 'embedded');
-    if (!subs.length) return;
-    const dir = subsDir(media.kind, media.item_id);
-    fs.mkdirSync(dir, { recursive: true });
-    const version = supVersion(media);
-    const todo = subs.filter(s => !fs.existsSync(path.join(dir, `${s.id}.${version}.sup`)));
-    if (!todo.length) return;
-    const args = ['-nostdin', '-y', '-hide_banner', '-loglevel', 'error', '-i', media.path];
+  const subs = listSubtitles(media).filter(s => s.picture && s.source === 'embedded');
+  if (!subs.length) return null;
+  const dir = subsDir(media.kind, media.item_id);
+  fs.mkdirSync(dir, { recursive: true });
+  const version = supVersion(media);
+  const todo = subs.filter(s => !fs.existsSync(path.join(dir, `${s.id}.${version}.sup`)));
+  if (!todo.length) return null;
+  let duration = Number(media.duration) || 0;
+  if (!duration) { try { duration = Number(JSON.parse(media.probe)?.format?.duration) || 0; } catch (_) {} }
+
+  const job = { progress: 0, promise: null };
+  job.promise = new Promise((resolve, reject) => {
+    const args = ['-nostdin', '-y', '-hide_banner', '-loglevel', 'error', '-progress', 'pipe:1', '-nostats', '-i', media.path];
     for (const s of todo) args.push('-map', `0:${s.stream}`, '-c', 'copy', '-f', 'sup', path.join(dir, `${s.id}.${version}.sup.${process.pid}.tmp`));
-    await new Promise((resolve, reject) => {
-      execFile(FFMPEG, args, { timeout: 60 * 60_000 }, (err, _o, stderr) => (err
-        ? reject(new Error(`copying picture subtitles failed: ${String(stderr || err.message).trim().split('\n').pop()}`))
-        : resolve()));
+    const p = spawn(FFMPEG, args, { stdio: ['ignore', 'pipe', 'pipe'] });
+    let err = '';
+    let out = '';
+    p.stdout.on('data', (d) => {
+      out = (out + d).slice(-4000);
+      const m = out.match(/out_time_(?:us|ms)=(\d+)\s*$/m) || [...out.matchAll(/out_time_(?:us|ms)=(\d+)/g)].pop();
+      if (m && duration) job.progress = Math.min(0.99, Number(m[1]) / 1e6 / duration);
     });
-    for (const s of todo) {
-      for (const n of fs.readdirSync(dir)) {
-        if (n.startsWith(`${s.id}.`) && n.endsWith('.sup')) fs.rmSync(path.join(dir, n), { force: true });
-      }
-      fs.renameSync(path.join(dir, `${s.id}.${version}.sup.${process.pid}.tmp`), path.join(dir, `${s.id}.${version}.sup`));
-    }
-  })().finally(() => supJobs.delete(key));
+    p.stderr.on('data', (d) => { err = (err + d).slice(-2000); });
+    const timer = setTimeout(() => p.kill('SIGKILL'), 60 * 60_000);
+    p.on('error', (e) => { clearTimeout(timer); reject(e); });
+    p.on('close', (code) => {
+      clearTimeout(timer);
+      if (code !== 0) return reject(new Error(`copying picture subtitles failed: ${err.trim().split('\n').pop() || `ffmpeg exited ${code}`}`));
+      try {
+        for (const s of todo) {
+          for (const n of fs.readdirSync(dir)) {
+            if (n.startsWith(`${s.id}.`) && n.endsWith('.sup')) fs.rmSync(path.join(dir, n), { force: true });
+          }
+          fs.renameSync(path.join(dir, `${s.id}.${version}.sup.${process.pid}.tmp`), path.join(dir, `${s.id}.${version}.sup`));
+        }
+        resolve();
+      } catch (e) { reject(e); }
+    });
+  }).then(() => { supFailed.delete(key); }, (e) => {
+    supFailed.set(key, { message: e.message, at: Date.now() });
+    log.warn(e.message, { type: media.kind, id: media.item_id });
+    for (const s of todo) fs.rmSync(path.join(dir, `${s.id}.${version}.sup.${process.pid}.tmp`), { force: true });
+    throw e;
+  }).finally(() => supJobs.delete(key));
+  job.promise.catch(() => {});   // handled through supFailed; nobody may be waiting any more
   supJobs.set(key, job);
   return job;
 }
 
 /**
- * A picture subtitle as a .sup file: { file } once copied out, { pending }
- * while the pass runs (it is started if need be). Waits up to `waitMs` first.
+ * A picture subtitle as a .sup file: { file } once copied out, { pending,
+ * progress } while the pass runs (it is started if need be). Waits up to
+ * `waitMs` first.
  */
 async function supFor(media, subId, { waitMs = 0 } = {}) {
   const sub = listSubtitles(media).find(s => s.id === subId);
@@ -1673,9 +1732,19 @@ async function supFor(media, subId, { waitMs = 0 } = {}) {
   }
   const file = path.join(dir, `${subId}.${supVersion(media)}.sup`);
   if (fs.existsSync(file)) return { file };
+  const key = `${media.kind}:${media.item_id}`;
+  const failed = supFailed.get(key);
+  if (failed && !supJobs.has(key) && Date.now() - failed.at < SUP_RETRY_MS) {
+    throw Object.assign(new Error(`These subtitles couldn't be copied out of the video: ${failed.message.replace(/^copying picture subtitles failed: /, '')}`), { status: 500 });
+  }
   const job = extractPictureSubs(media);
-  const done = await Promise.race([job.then(() => true), new Promise(r => setTimeout(() => r(false), waitMs))]);
-  if (!done) return { pending: true };
+  if (job) {
+    const done = await Promise.race([job.promise.then(() => true, () => true), new Promise(r => setTimeout(() => r(false), waitMs))]);
+    if (!done) return { pending: true, progress: job.progress };
+    if (supFailed.has(key) && !fs.existsSync(file)) {
+      throw Object.assign(new Error(`These subtitles couldn't be copied out of the video: ${supFailed.get(key).message.replace(/^copying picture subtitles failed: /, '')}`), { status: 500 });
+    }
+  }
   if (!fs.existsSync(file)) throw Object.assign(new Error('This subtitle couldn\'t be copied out'), { status: 500 });
   return { file };
 }
@@ -1698,7 +1767,7 @@ async function prewarmSubtitles(media) {
     try { await vttFor(media, s.id); } catch (_) {}
   }
   if (listSubtitles(media).some(x => x.picture)) {
-    try { await extractPictureSubs(media); } catch (err) { log.warn(err.message, { type: media.kind, id: media.item_id }); }
+    try { await extractPictureSubs(media)?.promise; } catch (_) { /* logged by the pass */ }
   }
 }
 
@@ -1707,7 +1776,7 @@ module.exports = {
   record, locate, indexPass, enqueue, startWorker, waitingFor, DEMAND_PRIORITY, MAX_DEMAND, reserveBytes, pump,
   SOON_PRIORITY, DEMAND_TTL_MS, SOON_TTL_MS, touch, estimateBytes, roomFor, learnEstimate, expireRequests,
   dirBytes, largestWebVersions, webUsage, buildEncodeArgs, pickEncoder, webDir, gpuDecodable, touchWeb, dropUnwatched, preparesAhead, spaceStatus, spaceOk, freeBytes,
-  hlsPlayable, hlsEntry, hlsComplete, webHasAllAudio, audioRenditions, masterPlaylist, webBandwidth, cacheSize, clearWebVersions, removeWebVersion, listSubtitles, vttFor, supFor, prewarmSubtitles, cachedVtt,
+  hlsPlayable, hlsEntry, hlsComplete, webHasAllAudio, audioRenditions, masterPlaylist, webBandwidth, cacheSize, clearWebVersions, removeWebVersion, lookOutdated, listSubtitles, vttFor, supFor, prewarmSubtitles, cachedVtt,
   videoFilesIn, subsDir, libraryRoots, recordedFor, forgetMismatch, mp4Boxes, repairInitSegments,
   normLang, langFromName, playsAsIs, replanStored, isExtraAudio, wantedLanguages, searchDisk, queue: () => rows.queue(),
 };

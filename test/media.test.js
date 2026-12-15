@@ -195,7 +195,7 @@ test('GPU-decoded HDR comes down to the CPU once, for tone mapping at 1080p', ()
   const hdr = v({ codec_name: 'hevc', pix_fmt: 'yuv420p10le', width: 3840, height: 2160, color_transfer: 'smpte2084' });
   const x = args({ plan: 'transcode', encoder: 'vaapi', hwDecode: true, info: { streams: [hdr, a()] } });
   assert.equal(x[x.indexOf('-vf') + 1], 'hwdownload,format=p010le,zscale=w=1920:h=1080:t=linear:npl=100,'
-    + 'format=gbrpf32le,zscale=p=bt709,tonemap=tonemap=hable:desat=0,zscale=t=bt709:m=bt709:r=tv,format=nv12,hwupload');
+    + 'format=gbrpf32le,zscale=p=bt709,tonemap=tonemap=mobius:desat=0,zscale=t=bt709:m=bt709:r=tv,format=nv12,hwupload');
 });
 
 test('what the GPU cannot decode is decoded on the CPU, and only encoded on the GPU', () => {
@@ -215,7 +215,7 @@ test('what the GPU cannot decode is decoded on the CPU, and only encoded on the 
 test('HDR is tone-mapped; CPU path uses libx264 with forced keyframes per segment', () => {
   const x = args({ plan: 'transcode', encoder: 'x264', info: { streams: [v({ codec_name: 'hevc', color_transfer: 'smpte2084' }), a()] } });
   assert.ok(x.includes('libx264'));
-  assert.match(x[x.indexOf('-vf') + 1], /tonemap=tonemap=hable/);
+  assert.match(x[x.indexOf('-vf') + 1], /tonemap=tonemap=mobius/);
   assert.match(x[x.indexOf('-force_key_frames') + 1], /n_forced\*6/);
 });
 

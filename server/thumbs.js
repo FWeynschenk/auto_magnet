@@ -165,7 +165,7 @@ function runFfmpeg(args, { nice = false } = {}) {
 function stillArgs(src, out, { duration = 0, hdr = false, stream = null } = {}) {
   const at = duration > 0 ? Math.floor(duration / 3) : 60;
   const tone = hdr ? ['zscale=t=linear:npl=100', 'format=gbrpf32le', 'zscale=p=bt709',
-    'tonemap=tonemap=hable:desat=0', 'zscale=t=bt709:m=bt709:r=tv'] : [];
+    'tonemap=tonemap=mobius:desat=0', 'zscale=t=bt709:m=bt709:r=tv'] : [];
   const map = ['-map', stream === null ? '0:v:0' : `0:${stream}`];
   const tail = (filters) => ['-an', '-sn', '-dn', '-vf', [...tone, ...filters, `scale=${STILL_W}:-2`, 'format=yuvj420p'].join(','),
     '-vsync', 'vfr', '-frames:v', '1', '-update', '1', '-q:v', '4', out];

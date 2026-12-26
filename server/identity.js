@@ -54,8 +54,11 @@ const stripExt = (n) => n.replace(/\.[A-Za-z0-9]{2,4}$/, '');
 // "Season 2/Episode 05.mkv", "S03/E01 - Title.mkv", "Series 1/101 The End".
 
 const ROMAN = { i: 1, ii: 2, iii: 3, iv: 4, v: 5, vi: 6, vii: 7, viii: 8, ix: 9, x: 10, xi: 11, xii: 12, xiii: 13, xiv: 14, xv: 15, xvi: 16, xvii: 17, xviii: 18, xix: 19, xx: 20 };
-const SEASON_WORD_RE = /(?:^|[\s._\-[(])(?:season|series|saison|staffel|seizoen|temporada|stagione)[\s._-]*(\d{1,2}|[ivx]{1,5})(?=$|[\s._\-\])])/i;
-const SEASON_S_RE = /(?:^|[\s._\-[(])s(\d{1,2})(?=$|[\s._\-\])])/i;
+// Never a range: "S01-S12" and "Seasons 1-8" are a whole-series pack's
+// folder, not season 1.
+const NOT_RANGE = '(?![\\s._]*-[\\s._]*(?:s|season|series)?[\\s._]*(?:\\d|[ivx]))';
+const SEASON_WORD_RE = new RegExp(`(?:^|[\\s._\\-[(])(?:season|series|saison|staffel|seizoen|temporada|stagione)[\\s._-]*(\\d{1,2}|[ivx]{1,5})${NOT_RANGE}(?=$|[\\s._\\-\\])])`, 'i');
+const SEASON_S_RE = new RegExp(`(?:^|[\\s._\\-[(])(?<!\\d[\\s._]*-[\\s._]*)s(\\d{1,2})${NOT_RANGE}(?=$|[\\s._\\-\\])])`, 'i');
 
 /** The season a folder or file name gives on its own ("Series III", "Season 2", "S03"), or null. */
 function seasonIn(name) {

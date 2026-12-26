@@ -31,7 +31,8 @@ const path = require('path');
 
 const { db, movies, episodes } = require('./db');
 const media = require('./media');
-const { itemKey } = require('./identity');
+const { itemKey, fileBelongsTo } = require('./identity');
+const { mapPath } = require('./paths');
 const log = require('./log');
 
 const storeFor = (kind) => (kind === 'movie' ? movies : episodes);
@@ -173,8 +174,22 @@ async function repairLibrary({ tx = require('./transmission') } = {}) {
     }
     const files = t.files.filter(f => f.wanted !== false);
     if (!media.videoFilesIn(files).length) continue;   // no file list yet
-    if (media.pickFile(files, item, { dir: t.downloadDir, trusted: byHash })) {
+    const own = media.pickFile(files, item, { dir: t.downloadDir, trusted: byHash });
+    if (own) {
       if (!byHash) { storeFor(l.kind).update(l.id, { torrent_hash: t.hash }); report.hashed++; }
+      // Recorded with another file of its own torrent than the one that
+      // names it: every Red Dwarf episode was recorded with the pack's
+      // feature-length special (its name says no episode, and it was the
+      // largest). The torrent's own file wins, unless the recorded one names
+      // this episode too.
+      const rec = media.rows.get(l.kind, l.id);
+      const ownPath = mapPath(path.join(t.downloadDir, own.name));
+      if (rec?.path && path.resolve(rec.path) !== path.resolve(ownPath)
+          && fileBelongsTo(item, rec.path, media.libraryRoots()) !== 'yes') {
+        report.dropped++;
+        media.forgetMismatch(l.kind, l.id, rec, item);
+        storeFor(l.kind).update(l.id, { post_processed_at: null, subs_state: null, subs_checked_at: null });
+      }
       continue;
     }
     // Nothing in this torrent is the item's. Known only by an id, the id may

@@ -112,3 +112,51 @@ test('repair: episodes linked to the largest file get their own', async () => {
     assert.equal(e.torrent_hash, HASH, 'still on its pack');
   }
 });
+
+// The real Red Dwarf pack: proper S01E02 names in "Season N" folders under a
+// "S01-S12" folder, and the feature-length special — named with no episode,
+// and the largest file — beside them. Every episode was linked to the special.
+const BONE = 'Red Dwarf S01-S12 1988-2020 1080p BluRay HEVC x265 BONE';
+const REAL = [
+  { name: `${BONE}/Season 1/Red Dwarf S01E01 The End 1080p BluRay HEVC x265 BONE.mkv`, length: 500e6 },
+  { name: `${BONE}/Season 1/Red Dwarf S01E02 Future Echoes 1080p BluRay HEVC x265 BONE.mkv`, length: 501e6 },
+  { name: `${BONE}/Season 2/Red Dwarf S02E01 Kryten 1080p BluRay HEVC x265 BONE.mkv`, length: 502e6 },
+  { name: `${BONE}/Season 3/Red Dwarf S03E01 Backwards 1080p BluRay HEVC x265 BONE.mkv`, length: 503e6 },
+  { name: `${BONE}/Season 3/Red Dwarf S03E02 Marooned 1080p BluRay HEVC x265 BONE.mkv`, length: 504e6 },
+  { name: `${BONE}/Red Dwarf The Promised Land 2020 1080p BluRay HEVC x265 5.1 BONE.mkv`, length: 1500e6 },
+];
+
+test('the real pack: "S01-S12" is no season, and the big special is no episode', () => {
+  assert.equal(seasonIn(BONE), null);
+  const special = path.join(dl, REAL[5].name);
+  for (const [id] of rows) assert.notEqual(fileBelongsTo(ep(id), special, [SHOWS]), 'yes');
+  const want = { 1: 'S01E01', 2: 'S01E02', 3: 'S02E01', 4: 'S03E01', 5: 'S03E02' };
+  for (const [id] of rows) assert.ok(media.pickFile(REAL, ep(id), { dir: dl, trusted: true }).name.includes(want[id]), `episode ${id}`);
+});
+
+test('repair: every episode linked to the special is unlinked from it', async () => {
+  const HASH = 'cd'.repeat(20);
+  const probe = JSON.stringify({ streams: [{ index: 0, codec_type: 'video', codec_name: 'hevc', pix_fmt: 'yuv420p10le' }], format: { format_name: 'matroska' } });
+  for (const f of REAL) { fs.mkdirSync(path.dirname(path.join(dl, f.name)), { recursive: true }); fs.writeFileSync(path.join(dl, f.name), 'x'); }
+  const special = path.join(dl, REAL[5].name);
+  for (const [id] of rows) {
+    db.prepare("UPDATE episodes SET torrent_hash = ?, torrent_id = 8, torrent_origin = 'added' WHERE id = ?").run(HASH, id);
+    media.rows.upsert('episode', id, { path: special, size: 1, plan: 'transcode', plan_reason: 'x', probe });
+  }
+  const fakeTx = {
+    resolveTarget: (n) => ({ name: n || 'default' }),
+    listTorrents: async () => [{ id: 8, hashString: HASH, name: BONE, downloadDir: dl, percentDone: 1, files: REAL }],
+    getTorrentInfo: async () => ({ id: 8, hash: HASH, name: BONE, downloadDir: dl, percentDone: 1, files: REAL.map(f => ({ ...f, wanted: true })) }),
+    purgeTorrent: async () => { throw new Error('nothing may be removed'); },
+  };
+  await require('../server/relink').repairLibrary({ tx: fakeTx });
+  for (const [id] of rows) {
+    assert.equal(media.rows.get('episode', id), undefined, `episode ${id} no longer plays the special`);
+    const e = db.prepare('SELECT status, torrent_hash FROM episodes WHERE id = ?').get(id);
+    assert.equal(e.status, 'done');
+    assert.equal(e.torrent_hash, HASH);
+  }
+  // Run again: nothing more to do (the next look-up records each one's own file).
+  const again = await require('../server/relink').repairLibrary({ tx: fakeTx });
+  assert.equal(again.dropped, 0);
+});

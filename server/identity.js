@@ -48,6 +48,56 @@ function namesEpisode(name, s, e) {
 }
 const stripExt = (n) => n.replace(/\.[A-Za-z0-9]{2,4}$/, '');
 
+// ─── Packs that don't say S01E02 ─────────────────────────────────────────────
+// Whole-series packs often name the season by its folder and the episode by
+// the file's number: "Red Dwarf - Series III/01 - Backwards.avi",
+// "Season 2/Episode 05.mkv", "S03/E01 - Title.mkv", "Series 1/101 The End".
+
+const ROMAN = { i: 1, ii: 2, iii: 3, iv: 4, v: 5, vi: 6, vii: 7, viii: 8, ix: 9, x: 10, xi: 11, xii: 12, xiii: 13, xiv: 14, xv: 15, xvi: 16, xvii: 17, xviii: 18, xix: 19, xx: 20 };
+// Never a range: "S01-S12" and "Seasons 1-8" are a whole-series pack's
+// folder, not season 1.
+const NOT_RANGE = '(?![\\s._]*-[\\s._]*(?:s|season|series)?[\\s._]*(?:\\d|[ivx]))';
+const SEASON_WORD_RE = new RegExp(`(?:^|[\\s._\\-[(])(?:season|series|saison|staffel|seizoen|temporada|stagione)[\\s._-]*(\\d{1,2}|[ivx]{1,5})${NOT_RANGE}(?=$|[\\s._\\-\\])])`, 'i');
+const SEASON_S_RE = new RegExp(`(?:^|[\\s._\\-[(])(?<!\\d[\\s._]*-[\\s._]*)s(\\d{1,2})${NOT_RANGE}(?=$|[\\s._\\-\\])])`, 'i');
+
+/** The season a folder or file name gives on its own ("Series III", "Season 2", "S03"), or null. */
+function seasonIn(name) {
+  const m = SEASON_WORD_RE.exec(name) || SEASON_S_RE.exec(name);
+  if (!m) return null;
+  const v = m[1].toLowerCase();
+  return /^\d+$/.test(v) ? Number(v) : (ROMAN[v] ?? null);
+}
+
+/** The episode a file name gives without a season ("01 - The End", "Episode 5", "E03", "301" in season 3), or null. */
+function episodeIn(base, season) {
+  const m = /(?:^|[\s._\-[(])(?:episode|ep|e)[\s._-]*(\d{1,3})(?!\d)/i.exec(base);
+  if (m) return Number(m[1]);
+  // A number on its own: at the start ("01 - The End"), or between dashes
+  // ("Red Dwarf - 01 - The End"). Never a resolution or a year.
+  const lead = /^\s*(\d{1,3})(?=$|[\s._-])/.exec(base) || /[\s._]-[\s._]*(\d{1,3})[\s._]*(?:-|$)/.exec(base);
+  if (!lead) return null;
+  const n = Number(lead[1]);
+  if (n < 100) return n;
+  return season != null && Math.floor(n / 100) === season ? n % 100 : null;
+}
+
+/**
+ * For a file named in a pack's own way: 'yes' when its season (from its
+ * folders or its name) and episode are this one's, 'no' when they are
+ * another's, null when it doesn't say.
+ */
+function looseMarker(item, base, dirs) {
+  const { season, episode } = item.row;
+  const s = seasonIn(base) ?? dirs.map(seasonIn).find(v => v != null) ?? null;
+  const e = episodeIn(base, s);
+  if (s != null && e != null) return s === season && e === episode ? 'yes' : 'no';
+  if (s != null && s !== season) return 'no';
+  // A season of its own but no number: the episode's title in the name will do.
+  const title = normalizeTitle(item.title || '');
+  if (s === season && title.length >= 5 && ` ${normalizeTitle(base)} `.includes(` ${title} `)) return 'yes';
+  return null;
+}
+
 function wantFor(show) {
   let variants = [];
   try { variants = require('./shownames').accepted(show); } catch (_) {}
@@ -133,7 +183,12 @@ function episodeBelongs(item, filePath, roots) {
   // a release folder — in that folder's name. A different marker is a no.
   if (!namesEpisode(base, season, episode)) {
     if (ANY_EP_RE.test(base)) return 'no';
-    if (!dirs[0] || !namesEpisode(dirs[0], season, episode)) return 'unknown';
+    if (!dirs[0] || !namesEpisode(dirs[0], season, episode)) {
+      // No S01E02 anywhere: a pack's own naming, if it has one.
+      const loose = looseMarker(item, base, dirs);
+      if (loose === 'no') return 'no';
+      if (loose !== 'yes') return 'unknown';
+    }
   }
   // A name that is another show in the library — and not this one — is
   // that show's, wherever it was saved: Smoke's folder held
@@ -204,4 +259,4 @@ function itemKey(item) {
   return `movie:${item.row.tmdb_id ? `tmdb${item.row.tmdb_id}` : `${normalizeTitle(item.title)}:${item.year || ''}`}`;
 }
 
-module.exports = { fileBelongsTo, itemKey, nameSaysShow, namesEpisode, namedOtherShow, EP_RE };
+module.exports = { fileBelongsTo, itemKey, nameSaysShow, namesEpisode, namedOtherShow, EP_RE, seasonIn, episodeIn };

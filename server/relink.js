@@ -31,7 +31,8 @@ const path = require('path');
 
 const { db, movies, episodes } = require('./db');
 const media = require('./media');
-const { itemKey } = require('./identity');
+const { itemKey, fileBelongsTo } = require('./identity');
+const { mapPath } = require('./paths');
 const log = require('./log');
 
 const storeFor = (kind) => (kind === 'movie' ? movies : episodes);
@@ -173,8 +174,22 @@ async function repairLibrary({ tx = require('./transmission') } = {}) {
     }
     const files = t.files.filter(f => f.wanted !== false);
     if (!media.videoFilesIn(files).length) continue;   // no file list yet
-    if (media.pickFile(files, item, { dir: t.downloadDir, trusted: byHash })) {
+    const own = media.pickFile(files, item, { dir: t.downloadDir, trusted: byHash });
+    if (own) {
       if (!byHash) { storeFor(l.kind).update(l.id, { torrent_hash: t.hash }); report.hashed++; }
+      // Recorded with another file of its own torrent than the one that
+      // names it: every Red Dwarf episode was recorded with the pack's
+      // feature-length special (its name says no episode, and it was the
+      // largest). The torrent's own file wins, unless the recorded one names
+      // this episode too.
+      const rec = media.rows.get(l.kind, l.id);
+      const ownPath = mapPath(path.join(t.downloadDir, own.name));
+      if (rec?.path && path.resolve(rec.path) !== path.resolve(ownPath)
+          && fileBelongsTo(item, rec.path, media.libraryRoots()) !== 'yes') {
+        report.dropped++;
+        media.forgetMismatch(l.kind, l.id, rec, item);
+        storeFor(l.kind).update(l.id, { post_processed_at: null, subs_state: null, subs_checked_at: null });
+      }
       continue;
     }
     // Nothing in this torrent is the item's. Known only by an id, the id may
@@ -183,6 +198,13 @@ async function repairLibrary({ tx = require('./transmission') } = {}) {
       const res = await relinkItem(l.kind, l.id, { tx, cache,
         reason: `torrent ${item.row.torrent_id} is "${t.name}", which isn't it` });
       if (res.found) { report.relinked++; relinked.add(`${l.kind}:${l.id}`); continue; }
+    }
+    // Its own download, named in a way that can't tell which file is it (a
+    // pack): not a wrong grab — left alone, and said so.
+    if (byHash && media.packUnclear(files, item, { dir: t.downloadDir })) {
+      const msg = `Can't tell which file in "${t.name}" is this episode: its names don't say`;
+      if (item.row.last_error !== msg) storeFor(l.kind).update(l.id, { last_error: msg });
+      continue;
     }
     // Its own download, and it is something else: a wrong grab.
     wrong.set(`${l.kind}:${l.id}`, { item, torrent: t });

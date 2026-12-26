@@ -21,7 +21,9 @@ test('undated episodes after a future premiere are not aired', () => {
 });
 
 test('undated episodes follow the last dated one weekly', () => {
-  const airing = [ep(1, day(-8)), ep(2, day(-1)), ep(3), ep(4), ep(5)];
+  // E02 two days back: "yesterday" only counts as aired from 01:59 UTC today
+  // (end of its day plus the buffer), so the test failed shortly after midnight.
+  const airing = [ep(1, day(-9)), ep(2, day(-2)), ep(3), ep(4), ep(5)];
   assert.equal(effectivelyAired(2, airing), true);
   assert.equal(effectivelyAired(3, airing), false, 'next week');
   assert.equal(effectivelyAired(5, airing), false);

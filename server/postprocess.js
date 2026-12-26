@@ -423,6 +423,12 @@ async function postProcessPass({ limit = 25 } = {}) {
           await handleUnusable(group, entry, 'the torrent contains no video file', target);
           continue;
         }
+        // Its own torrent (by hash), a pack whose names can't tell which file
+        // is this item's: nothing to pick, but no sign it is the wrong one.
+        if (entry.row.torrent_hash && media.packUnclear(info.files, item, { dir: info.downloadDir })) {
+          store.update(entry.id, { post_processed_at: now, last_error: `Can't tell which file in "${info.name}" is this episode: its names don't say` });
+          continue;
+        }
         // Videos, but none of them this item's: this isn't its torrent — an
         // id Transmission gave to another torrent after a restart. Never
         // judge (or delete) that torrent; find the item's own.

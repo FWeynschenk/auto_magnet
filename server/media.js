@@ -433,10 +433,33 @@ function libraryRoots() {
 function pickFile(files, item, { dir = '', trusted = false } = {}) {
   const { fileBelongsTo } = require('./identity');
   const roots = libraryRoots();
-  const ok = trusted ? ['yes', 'unknown'] : ['yes'];
-  const videos = videoFilesIn(files).filter(f => ok.includes(fileBelongsTo(item, path.join(dir, f.name), roots)));
-  if (videos.length === 0) return null;
-  return videos.reduce((a, b) => (b.length > a.length ? b : a));
+  const largest = (l) => l.reduce((a, b) => (b.length > a.length ? b : a));
+  const judged = videoFilesIn(files).map(f => ({ f, v: fileBelongsTo(item, path.join(dir, f.name), roots) }));
+  const yes = judged.filter(j => j.v === 'yes').map(j => j.f);
+  if (yes.length) return largest(yes);
+  if (!trusted) return null;
+  // The item's own torrent (known by its hash), and the names say nothing:
+  // its main video is the one. For a film, the largest. For an episode, only
+  // when one video clearly is the main one — in a pack of a whole series,
+  // "the largest" is one episode for all of them (every Red Dwarf episode
+  // played the same few files).
+  const unknown = judged.filter(j => j.v === 'unknown').map(j => j.f);
+  if (!unknown.length) return null;
+  const main = largest(unknown);
+  if (item.kind !== 'episode') return main;
+  return unknown.every(f => f === main || f.length * 3 <= main.length) ? main : null;
+}
+
+/**
+ * Whether a torrent holds videos whose names can't tell if they are this
+ * item's (a pack named in a way not understood), and none that is. Then no
+ * file can be picked, but nothing says the torrent is the wrong one either.
+ */
+function packUnclear(files, item, { dir = '' } = {}) {
+  const { fileBelongsTo } = require('./identity');
+  const roots = libraryRoots();
+  const v = videoFilesIn(files).map(f => fileBelongsTo(item, path.join(dir, f.name), roots));
+  return !v.includes('yes') && v.includes('unknown');
 }
 
 /** Bounded recursive listing: [{ name (relative), full, size }]. */
@@ -1772,7 +1795,7 @@ async function prewarmSubtitles(media) {
 }
 
 module.exports = {
-  WEB_ROOT, KINDS, rows, itemFor, episodeMeta, probe, planFor, chooseAudio, mainVideo, isHdr, pickFile,
+  WEB_ROOT, KINDS, rows, itemFor, episodeMeta, probe, planFor, chooseAudio, mainVideo, isHdr, pickFile, packUnclear,
   record, locate, indexPass, enqueue, startWorker, waitingFor, DEMAND_PRIORITY, MAX_DEMAND, reserveBytes, pump,
   SOON_PRIORITY, DEMAND_TTL_MS, SOON_TTL_MS, touch, estimateBytes, roomFor, learnEstimate, expireRequests,
   dirBytes, largestWebVersions, webUsage, buildEncodeArgs, pickEncoder, webDir, gpuDecodable, touchWeb, dropUnwatched, preparesAhead, spaceStatus, spaceOk, freeBytes,

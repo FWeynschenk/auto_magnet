@@ -184,6 +184,13 @@ async function repairLibrary({ tx = require('./transmission') } = {}) {
         reason: `torrent ${item.row.torrent_id} is "${t.name}", which isn't it` });
       if (res.found) { report.relinked++; relinked.add(`${l.kind}:${l.id}`); continue; }
     }
+    // Its own download, named in a way that can't tell which file is it (a
+    // pack): not a wrong grab — left alone, and said so.
+    if (byHash && media.packUnclear(files, item, { dir: t.downloadDir })) {
+      const msg = `Can't tell which file in "${t.name}" is this episode: its names don't say`;
+      if (item.row.last_error !== msg) storeFor(l.kind).update(l.id, { last_error: msg });
+      continue;
+    }
     // Its own download, and it is something else: a wrong grab.
     wrong.set(`${l.kind}:${l.id}`, { item, torrent: t });
   }

@@ -212,6 +212,11 @@ async function syncShowMeta(show) {
   for (const k of ['first_air_year', 'origin_country', 'original_title']) {
     if (details[k] != null && details[k] !== show[k]) changes[k] = details[k];
   }
+  // For the show's page.
+  for (const k of ['overview', 'backdrop_url', 'genres']) {
+    if (details[k] && details[k] !== show[k]) changes[k] = details[k];
+  }
+  if (Object.keys(changes).length) changes.details_at = new Date().toISOString();
 
   if (Object.keys(changes).length > 0) {
     shows.update(show.id, changes);

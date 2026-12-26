@@ -12,6 +12,7 @@ import { setUnauthorizedHandler } from './api.js';
 // The player pulls in hls.js; load it only when someone actually watches.
 const Watch     = () => import('./views/Watch.vue');
 const ShowWatch = () => import('./views/ShowWatch.vue');
+const MovieWatch = () => import('./views/MovieWatch.vue');
 const Player    = () => import('./views/Player.vue');
 const Account   = () => import('./views/Account.vue');
 
@@ -26,6 +27,7 @@ const router = createRouter({
     { path: '/watch/movies', component: Watch, props: { tab: 'movies' } },
     { path: '/watch/shows',  component: Watch, props: { tab: 'shows' } },
     { path: '/watch/show/:id', component: ShowWatch, props: true },
+    { path: '/watch/movie/:id', component: MovieWatch, props: true },
     { path: '/play/:kind/:id', component: Player, props: true, meta: { bare: true } },
     { path: '/movies',   component: Movies,   meta: { admin: true } },
     { path: '/shows',    component: Shows,    meta: { admin: true } },

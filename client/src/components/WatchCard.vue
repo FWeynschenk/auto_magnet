@@ -35,7 +35,14 @@ const pad = (n) => String(n).padStart(2, '0');
 
 const ep = (i) => `S${String(i.season).padStart(2, '0')}E${String(i.episode).padStart(2, '0')}`;
 
-const to = computed(() => (props.show || props.group ? `/watch/show/${props.item.show_id || props.item.id}` : `/play/${props.item.kind}/${props.item.id}`));
+// A film opens its page — except to carry on watching (Continue watching),
+// which plays straight away; an episode plays.
+const to = computed(() => {
+  const i = props.item;
+  if (props.show || props.group) return `/watch/show/${i.show_id || i.id}`;
+  if (i.kind === 'movie' && !props.removable) return `/watch/movie/${i.id}`;
+  return `/play/${i.kind}/${i.id}`;
+});
 // What to show, best first: an episode's TMDB picture, then a frame from the
 // episode itself, then the show's poster. One that won't load gives way to
 // the next.

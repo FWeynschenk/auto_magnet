@@ -242,6 +242,17 @@ const migrations = [
   // For telling a show from another of the same name: "Ghosts" (US, 2021) is
   // not "Ghosts UK" (2019).
   'ALTER TABLE shows    ADD COLUMN first_air_year INTEGER',
+  // For the film and show pages: TMDB's description, backdrop and genres,
+  // fetched the first time a page is opened (details_at) and kept.
+  'ALTER TABLE movies   ADD COLUMN overview TEXT',
+  'ALTER TABLE movies   ADD COLUMN backdrop_url TEXT',
+  'ALTER TABLE movies   ADD COLUMN genres TEXT',
+  'ALTER TABLE movies   ADD COLUMN runtime INTEGER',
+  'ALTER TABLE movies   ADD COLUMN details_at TEXT',
+  'ALTER TABLE shows    ADD COLUMN overview TEXT',
+  'ALTER TABLE shows    ADD COLUMN backdrop_url TEXT',
+  'ALTER TABLE shows    ADD COLUMN genres TEXT',
+  'ALTER TABLE shows    ADD COLUMN details_at TEXT',
   'ALTER TABLE shows    ADD COLUMN origin_country TEXT',
   'ALTER TABLE shows    ADD COLUMN original_title TEXT',
   // Ways releases write this show's name that the strict rule turned down,

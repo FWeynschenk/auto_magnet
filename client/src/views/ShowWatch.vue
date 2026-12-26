@@ -4,13 +4,18 @@
     <div v-if="loading" class="state-msg">Loading…</div>
     <div v-else-if="error" class="state-msg err">{{ error }}</div>
     <template v-else>
-      <div class="head">
+      <div class="head" :class="{ backdrop: !!data.show.backdrop_url }" :style="data.show.backdrop_url ? { backgroundImage: `url(${data.show.backdrop_url})` } : null">
+        <div v-if="data.show.backdrop_url" class="head-shade" />
         <img v-if="data.show.poster_url" :src="data.show.poster_url" alt="" class="poster" />
-        <div>
+        <div class="head-info">
           <h1>{{ data.show.title }}</h1>
-          <div class="muted">{{ availableCount }} episode{{ availableCount === 1 ? '' : 's' }} available
+          <div class="muted">
+            <template v-if="data.show.year">{{ data.show.year }} · </template>
+            <template v-if="data.show.genres">{{ data.show.genres }} · </template>
+            {{ availableCount }} episode{{ availableCount === 1 ? '' : 's' }} available
             <template v-if="availableCount"> · {{ watchedCount }} watched</template>
             <template v-if="data.show.show_status"> · {{ data.show.show_status }}</template></div>
+          <p v-if="data.show.overview" class="show-overview">{{ data.show.overview }}</p>
           <div class="head-actions">
             <RouterLink v-if="resume" :to="`/play/episode/${resume.id}`" class="btn-primary play-btn">
               ▶ {{ resume.progress?.position ? 'Resume' : 'Play' }} {{ ep(resume) }}
@@ -38,6 +43,8 @@
         <button v-for="s in data.seasons" :key="s.season" class="btn-ghost btn-sm" :class="{ on: s.season === season, done: seasonStats(s).all }"
           :title="seasonStats(s).total ? `${seasonStats(s).watched} of ${seasonStats(s).total} watched` : 'Nothing downloaded yet'"
           @click="pickSeason(s.season)">Season {{ s.season }}<span v-if="seasonStats(s).total" class="count">{{ seasonStats(s).all ? '✓' : `${seasonStats(s).watched}/${seasonStats(s).total}` }}</span></button>
+        <label v-if="current && current.episodes.some(e => e.status !== 'done')" class="hide-off">
+          <input v-model="onlyDownloaded" type="checkbox" /> Only downloaded</label>
         <button v-if="current && current.episodes.some(e => e.status === 'done')" class="btn-ghost btn-sm mark"
           :title="seasonWatched ? 'Every episode of this season from the beginning again' : ''" @click="markSeason">
           Mark season {{ seasonWatched ? 'unwatched' : 'watched' }}
@@ -45,7 +52,7 @@
       </div>
 
       <ol v-if="current" class="eps">
-        <li v-for="e in current.episodes" :key="e.id" :class="{ off: e.status !== 'done' }">
+        <li v-for="e in shownEpisodes" :key="e.id" :class="{ off: e.status !== 'done', seen: e.progress?.watched, next: resume?.id === e.id }">
           <component :is="e.status === 'done' ? 'RouterLink' : 'div'" :to="`/play/episode/${e.id}`" class="ep">
             <div class="still">
               <!-- TMDB's picture of the episode, else a frame from it (or when TMDB's won't load). -->
@@ -53,10 +60,17 @@
               <div v-if="pct(e) > 0 && !e.progress?.watched" class="bar"><div :style="{ width: pct(e) + '%' }" /></div>
             </div>
             <div class="ep-meta">
-              <div class="ep-title">{{ e.episode }}. {{ e.title }}</div>
+              <div class="ep-title">{{ e.episode }}. {{ e.title }}<span v-if="resume?.id === e.id" class="tag">Up next</span></div>
               <div class="muted small">
-                <template v-if="e.status !== 'done'">{{ statusText(e) }}</template>
-                <template v-else-if="e.duration">{{ Math.round(e.duration / 60) }} min</template>
+                <template v-if="e.status !== 'done'">
+                  <span :class="`st st-${e.status}`">{{ statusText(e) }}</span>
+                  <span v-if="e.status === 'downloading'" class="dl"><span :style="{ width: (e.download_progress || 0) + '%' }" /></span>
+                </template>
+                <template v-else>
+                  <template v-if="e.duration">{{ Math.round(e.duration / 60) }} min</template>
+                  <template v-if="e.progress?.watched"> · Watched</template>
+                  <template v-else-if="pct(e) > 0"> · {{ Math.round(pct(e)) }}% watched</template>
+                </template>
               </div>
               <div v-if="e.overview" class="overview">{{ e.overview }}</div>
             </div>
@@ -80,7 +94,7 @@
 
 <script setup>
 import { ask } from '../dialog.js';
-import { ref, computed, onMounted, onBeforeUnmount } from 'vue';
+import { ref, computed, onMounted, onBeforeUnmount, watch as watch_ } from 'vue';
 import { watch } from '../api.js';
 import { notifyError, notifySuccess, pushToast } from '../toast.js';
 import { isAdmin } from '../session.js';
@@ -98,7 +112,31 @@ const noStill = ref({});
 const stillOf = (e) => [e.still_url, e.frame_url].filter(Boolean)[noStill.value[e.id] || 0] || null;
 const ep = (e) => `S${String(e.season).padStart(2, '0')}E${String(e.episode).padStart(2, '0')}`;
 const pct = (e) => (e.progress && (e.progress.duration || e.duration) ? (e.progress.position / (e.progress.duration || e.duration)) * 100 : 0);
-const statusText = (e) => ({ downloading: 'Downloading…', upcoming: e.air_date ? `Airs ${e.air_date}` : 'Upcoming', pending: 'Waiting for a release', deleted: 'Deleted from disk' }[e.status] || e.status);
+/** "Airs tomorrow", "Airs Fri 12 Dec", "Aired yesterday" — by this browser's calendar. */
+function airsText(date) {
+  if (!date) return 'Upcoming';
+  const [y, mo, d] = date.split('-').map(Number);
+  const day = new Date(y, mo - 1, d);
+  const today = new Date(); today.setHours(0, 0, 0, 0);
+  const n = Math.round((day - today) / 86400e3);
+  if (n === 0) return 'Airs today';
+  if (n === 1) return 'Airs tomorrow';
+  if (n === -1) return 'Aired yesterday';
+  if (n > 1 && n < 7) return `Airs ${day.toLocaleDateString(undefined, { weekday: 'long' })}`;
+  return `${n < 0 ? 'Aired' : 'Airs'} ${day.toLocaleDateString(undefined, { weekday: 'short', day: 'numeric', month: 'short', ...(day.getFullYear() !== today.getFullYear() ? { year: 'numeric' } : {}) })}`;
+}
+const statusText = (e) => ({
+  downloading: `Downloading ${Math.round(e.download_progress || 0)}%`,
+  upcoming: airsText(e.air_date),
+  pending: e.air_date ? `${airsText(e.air_date)} · waiting for a release` : 'Waiting for a release',
+  deleted: 'Deleted from disk',
+}[e.status] || e.status);
+
+// Only what can be played, if wanted: remembered in this browser.
+const ONLY_KEY = 'amagnet_only_downloaded';
+const onlyDownloaded = ref((() => { try { return localStorage.getItem(ONLY_KEY) === '1'; } catch (_) { return false; } })());
+watch_(onlyDownloaded, (v) => { try { localStorage.setItem(ONLY_KEY, v ? '1' : '0'); } catch (_) {} });
+const shownEpisodes = computed(() => (current.value?.episodes || []).filter(e => !onlyDownloaded.value || e.status === 'done'));
 
 const current = computed(() => data.value?.seasons.find(s => s.season === season.value));
 const done = computed(() => (data.value?.seasons || []).flatMap(s => s.episodes).filter(e => e.status === 'done'));
@@ -246,7 +284,21 @@ onMounted(load);
 
 <style scoped>
 .back { color: var(--muted); font-size: 13px; display: inline-block; margin-bottom: 14px; }
-.head { display: flex; gap: 20px; align-items: flex-end; margin-bottom: 20px; }
+.head { display: flex; gap: 20px; align-items: flex-end; margin-bottom: 20px; position: relative; }
+.head.backdrop { background: var(--surface) center / cover no-repeat; border-radius: var(--radius); padding: 22px; overflow: visible; }
+.head-shade { position: absolute; inset: 0; border-radius: var(--radius); background: linear-gradient(90deg, rgba(10, 14, 23, .96) 0%, rgba(10, 14, 23, .85) 50%, rgba(10, 14, 23, .55) 100%); }
+.head > .poster, .head-info { position: relative; }
+.head-info { min-width: 0; max-width: 760px; }
+.show-overview { font-size: 14px; line-height: 1.5; margin: 8px 0 0; opacity: .9; display: -webkit-box; -webkit-line-clamp: 4; -webkit-box-orient: vertical; overflow: hidden; }
+.hide-off { display: flex; align-items: center; gap: 6px; font-size: 12px; color: var(--muted); margin-left: auto; }
+.season-tabs .hide-off + .mark { margin-left: 12px; }
+.tag { margin-left: 8px; font-size: 10px; font-weight: 700; text-transform: uppercase; letter-spacing: .05em; background: var(--accent); color: #fff; border-radius: 4px; padding: 2px 6px; vertical-align: 2px; }
+.eps li.seen .ep-title { color: var(--muted); font-weight: 500; }
+.eps li.next .ep { background: color-mix(in srgb, var(--accent) 10%, transparent); }
+.st-downloading { color: var(--accent); }
+.st-pending { color: var(--yellow); }
+.dl { display: inline-block; width: 90px; height: 4px; background: var(--border); border-radius: 2px; overflow: hidden; margin-left: 8px; vertical-align: middle; }
+.dl span { display: block; height: 100%; background: var(--accent); }
 .poster { width: 120px; border-radius: var(--radius); border: 1px solid var(--border); }
 h1 { font-size: 24px; margin-bottom: 4px; }
 .muted { color: var(--muted); font-size: 13px; }

@@ -149,7 +149,7 @@ router.get('/shows', wrap((req) => {
   `).all(uid).map(s => ({ ...s, unwatched: s.available - (s.watched || 0) }));
 }));
 
-router.get('/shows/:id', wrap((req) => {
+router.get('/shows/:id', wrap(async (req) => {
   const show = shows.byId(Number(req.params.id));
   if (!show) throw bad('Not found', 404);
   const prog = progFor(req);
@@ -159,10 +159,13 @@ router.get('/shows/:id', wrap((req) => {
     const item = media.itemFor('episode', e.id);
     if (!item) continue;
     if (!seasons.has(e.season)) seasons.set(e.season, []);
-    seasons.get(e.season).push({ ...summary(item, prog.get(`episode:${e.id}`)), status: e.status, overview: item.overview });
+    seasons.get(e.season).push({ ...summary(item, prog.get(`episode:${e.id}`)), status: e.status, overview: item.overview,
+      download_progress: e.status === 'downloading' ? Number(e.progress) || 0 : undefined });
   }
+  const d = await require('../details').withDetails('show', show);
   return {
-    show: { id: show.id, title: show.title, poster_url: show.poster_url, show_status: show.show_status },
+    show: { id: show.id, title: show.title, poster_url: show.poster_url, show_status: show.show_status,
+      year: show.first_air_year || null, overview: d.overview || null, backdrop_url: d.backdrop_url || null, genres: d.genres || null },
     seasons: [...seasons].map(([season, eps]) => ({ season, episodes: eps })),
   };
 }));
@@ -243,9 +246,23 @@ router.get('/items/:kind/:id', wrap(async (req) => {
     ...s, url: s.available ? `${base(kind, id)}/subtitles/${s.id}.vtt` : null,
     picture_url: s.picture ? `${base(kind, id)}/subtitles/${s.id}.sup` : null,
   })) : []);
+  // A film's page: TMDB's description and the like, and what the file holds.
+  let film = {};
+  if (kind === 'movie') {
+    const row = await require('../details').withDetails('movie', item.row);
+    let info = null;
+    try { info = m?.probe ? JSON.parse(m.probe) : null; } catch (_) {}
+    film = {
+      backdrop_url: row.backdrop_url || null, genres: row.genres || null, runtime: row.runtime || null,
+      film_overview: row.overview || null,
+      audio: info ? media.audioRenditions(info.streams || []).map(a => ({ name: a.name, channels: a.channels })) : [],
+      size: m?.size || null,
+    };
+  }
   return {
     ...summary(item, prog),
-    overview: item.overview || null,
+    ...film,
+    overview: item.overview || film.film_overview || null,
     playback: m ? playback(kind, id, m) : { mode: 'unavailable', error },
     subtitles: tracks.subtitles,
     audio_langs: tracks.audio,

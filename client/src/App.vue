@@ -5,8 +5,12 @@
       <div class="nav-links">
         <RouterLink to="/watch">Watch</RouterLink>
         <template v-if="isAdmin">
-          <RouterLink to="/movies">Movies</RouterLink>
-          <RouterLink to="/shows">Shows</RouterLink>
+          <!-- What to download — not the library, which is under Watch. -->
+          <span class="nav-group" role="group" aria-label="Downloads">
+            <span class="nav-label">Downloads</span>
+            <RouterLink to="/movies">Movies</RouterLink>
+            <RouterLink to="/shows">Shows</RouterLink>
+          </span>
           <RouterLink to="/activity">Activity</RouterLink>
           <RouterLink to="/settings">Settings</RouterLink>
         </template>
@@ -129,6 +133,11 @@ button:disabled { opacity: .4; cursor: default; }
 }
 .nav-links a:hover              { color: var(--text); background: var(--border); }
 .nav-links a.router-link-active { color: var(--accent); }
+.nav-group {
+  display: flex; align-items: center; gap: 2px; padding: 0 6px; margin: 0 4px;
+  border-left: 1px solid var(--border); border-right: 1px solid var(--border);
+}
+.nav-label { font-size: 11px; text-transform: uppercase; letter-spacing: .06em; color: var(--muted); padding: 0 6px 0 4px; opacity: .8; }
 
 .tx-status { margin-left: auto; font-size: 12px; font-weight: 500; white-space: nowrap; }
 .who { display: flex; align-items: center; gap: 8px; font-size: 12px; color: var(--muted); white-space: nowrap; }

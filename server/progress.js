@@ -65,16 +65,20 @@ function report(userId, kind, id, { position, duration = null, at = Date.now(), 
   return get(userId, kind, id);
 }
 
-function setWatched(userId, kind, id, watched) {
+/**
+ * Mark watched or not. Unwatched keeps where it was got to, unless `reset`:
+ * then it starts from the beginning again.
+ */
+function setWatched(userId, kind, id, watched, { reset = false } = {}) {
   const prev = get(userId, kind, id);
-  return report(userId, kind, id, { position: watched ? 0 : (prev?.position || 0), duration: prev?.duration, watched });
+  return report(userId, kind, id, { position: watched || reset ? 0 : (prev?.position || 0), duration: prev?.duration, watched });
 }
 
-/** Mark many at once (a whole season). */
-function setWatchedMany(userId, items, watched) {
+/** Mark many at once (a season, a whole show). */
+function setWatchedMany(userId, items, watched, { reset = false } = {}) {
   db.exec('BEGIN');
   try {
-    for (const { kind, id } of items) setWatched(userId, kind, id, watched);
+    for (const { kind, id } of items) setWatched(userId, kind, id, watched, { reset });
     db.exec('COMMIT');
   } catch (err) {
     db.exec('ROLLBACK');

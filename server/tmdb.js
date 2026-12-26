@@ -4,6 +4,8 @@ const { settings, seasonCache } = require('./db');
 
 const BASE = 'https://api.themoviedb.org/3';
 const IMG_BASE = 'https://image.tmdb.org/t/p/w500';
+const BACKDROP_BASE = 'https://image.tmdb.org/t/p/w1280';
+const genreNames = (r) => (Array.isArray(r.genres) ? r.genres.map(g => g.name).filter(Boolean).join(', ') : '') || null;
 
 function apiKey() {
   return settings.get('tmdb_api_key') || process.env.TMDB_API_KEY;
@@ -51,6 +53,9 @@ async function getMovieDetails(tmdbId) {
     year:      parseInt((r.release_date || '').slice(0, 4)) || null,
     poster_url: r.poster_path ? IMG_BASE + r.poster_path : null,
     overview:  r.overview,
+    backdrop_url: r.backdrop_path ? BACKDROP_BASE + r.backdrop_path : null,
+    genres:    genreNames(r),
+    runtime:   Number(r.runtime) || null,   // minutes
   };
 }
 
@@ -65,6 +70,8 @@ async function getTvDetails(tmdbId) {
     title:            r.name,
     poster_url:       r.poster_path ? IMG_BASE + r.poster_path : null,
     overview:         r.overview,
+    backdrop_url:     r.backdrop_path ? BACKDROP_BASE + r.backdrop_path : null,
+    genres:           genreNames(r),
     number_of_seasons: r.number_of_seasons,
     show_status:      r.status, // 'Ended', 'Returning Series', etc.
     first_air_year:   r.first_air_date ? Number(String(r.first_air_date).slice(0, 4)) || null : null,
@@ -162,4 +169,4 @@ async function getMovieReleaseDates(tmdbId, region = 'US') {
   }
 }
 
-module.exports = { searchMulti, searchTv, getMovieDetails, getTvDetails, getSeasonDetails, getMovieReleaseDates };
+module.exports = { searchMulti, searchTv, getMovieDetails, getTvDetails, getSeasonDetails, getMovieReleaseDates, hasKey: () => !!apiKey() };

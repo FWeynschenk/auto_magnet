@@ -1,7 +1,10 @@
 <template>
   <div>
     <div class="view-header">
-      <h1>Shows</h1>
+      <div>
+        <h1>Show downloads</h1>
+        <div class="page-hint">What auto_magnet looks for and downloads. To watch them, go to <RouterLink to="/watch/shows">Watch</RouterLink>.</div>
+      </div>
       <div class="header-actions">
         <input
           v-model="search"
@@ -393,6 +396,8 @@ onMounted(reload);
   margin-bottom: 20px; gap: 12px; flex-wrap: wrap;
 }
 h1 { font-size: 22px; font-weight: 700; }
+.page-hint { font-size: 12px; color: var(--muted); margin-top: 2px; }
+.page-hint a { color: var(--accent); }
 
 .header-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 

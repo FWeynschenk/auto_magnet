@@ -222,7 +222,7 @@ import { ref, computed, onMounted, onBeforeUnmount, watch as watchRef, nextTick 
 import { rememberSeason } from '../seasons.js';
 import PlayerControls from '../components/PlayerControls.vue';
 import SubtitleLayer from '../components/SubtitleLayer.vue';
-import { useRouter } from 'vue-router';
+import { useRouter, useRoute } from 'vue-router';
 import Hls from 'hls.js';
 import { watch } from '../api.js';
 import { isAdmin } from '../session.js';
@@ -230,6 +230,7 @@ import { notifyError, notifySuccess } from '../toast.js';
 
 const props = defineProps({ kind: { type: String, required: true }, id: { type: String, required: true } });
 const router = useRouter();
+const route = useRoute();
 
 const video = ref(null);
 const page = ref(null);
@@ -411,6 +412,8 @@ function startPolling() {
 }
 
 function resumePoint() {
+  // "From the start" on a film's page.
+  if (route.query.from === 'start') return 0;
   const p = item.value.progress;
   return p && !p.watched && p.position > 30 ? p.position : 0;
 }
@@ -926,7 +929,7 @@ async function retry() {
 
 function back() {
   if (window.history.length > 1) router.back();
-  else router.push(props.kind === 'episode' && item.value ? `/watch/show/${item.value.show_id}` : '/watch');
+  else router.push(props.kind === 'episode' && item.value ? `/watch/show/${item.value.show_id}` : `/watch/movie/${props.id}`);
 }
 
 // ─── Keys ────────────────────────────────────────────────────────────────────

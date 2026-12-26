@@ -63,6 +63,7 @@
         :class="[{ idle: !controlsShown, fs: isFullscreen }, `crop-${crop}`]"
         @pointermove="onScreenMove"
         @pointerdown="onScreenDown"
+        @pointerleave="onPointerGone"
       >
         <div v-if="notice" class="notice" role="status">{{ notice }}</div>
 
@@ -1012,19 +1013,54 @@ function nearBar(pt) {
   return pt.y >= r.top - 24 && pt.x >= r.left && pt.x <= r.right;
 }
 
-/** Show the controls; while playing, they fade after a moment without movement — never while the mouse is at the bar. */
+// While playing, the bar fades FADE_MS after the last movement (or key), but
+// stays while the mouse is at it, the keyboard is in it or a menu of it is
+// open — for IDLE_MAX_MS at most: a mouse left resting on the bar, or one
+// that went to another screen while the page still thought it was there,
+// kept it up for good.
+const FADE_MS = 3000;
+const IDLE_MAX_MS = 15000;
+let lastActivity = 0;
+const controls = ref(null);
+
+/** Something happened (a move, a key, play or pause): show the controls, and fade them later. */
 function poke() {
+  lastActivity = Date.now();
   controlsShown.value = true;
+  armHide(FADE_MS);
+}
+
+function armHide(ms) {
   clearTimeout(hideTimer);
-  hideTimer = setTimeout(() => {
-    const v = video.value;
-    if (!v || v.paused) return;
-    // Kept while the mouse is at the bar, or the keyboard is in it (a click
-    // also leaves focus behind — on the timeline after a seek — and that
-    // shouldn't pin the bar up for good).
-    if (nearBar(pointer) || screen.value?.querySelector('.controls :focus-visible, .crop-menu')) { poke(); return; }
-    controlsShown.value = false;
-  }, 3000);
+  hideTimer = setTimeout(checkHide, Math.max(50, ms));
+}
+
+/** Fade the controls now, or look again later — without counting as activity. */
+function checkHide() {
+  const v = video.value;
+  if (!v || v.paused) return;
+  const idle = Date.now() - lastActivity;
+  if (idle >= IDLE_MAX_MS) { hideControls(); return; }
+  // A click also leaves focus behind (on the timeline after a seek): only
+  // keyboard focus counts.
+  const held = nearBar(pointer) || screen.value?.querySelector('.controls :focus-visible, .crop-menu');
+  if (held) { armHide(Math.min(FADE_MS, IDLE_MAX_MS - idle)); return; }
+  if (idle < FADE_MS) { armHide(FADE_MS - idle); return; }
+  hideControls();
+}
+
+function hideControls() {
+  controls.value?.closeMenus?.();
+  controlsShown.value = false;
+}
+
+/**
+ * The mouse left the picture — off the window, onto another screen, or the
+ * window lost focus to something on one: it is no longer "at the bar".
+ */
+function onPointerGone() {
+  pointer = null;
+  if (controlsShown.value) armHide(Math.max(0, FADE_MS - (Date.now() - lastActivity)));
 }
 
 /**
@@ -1226,6 +1262,9 @@ const onDocClick = (e) => {
 
 onMounted(() => {
   window.addEventListener('pagehide', onHide);
+  // The mouse went elsewhere: another window, another screen.
+  window.addEventListener('blur', onPointerGone);
+  document.documentElement.addEventListener('mouseleave', onPointerGone);
   document.addEventListener('click', onDocClick);
   document.addEventListener('keydown', onKey);
   document.addEventListener('fullscreenchange', onFullscreenChange);
@@ -1240,6 +1279,8 @@ onMounted(() => {
 });
 onBeforeUnmount(() => {
   window.removeEventListener('pagehide', onHide);
+  window.removeEventListener('blur', onPointerGone);
+  document.documentElement.removeEventListener('mouseleave', onPointerGone);
   document.removeEventListener('pointerdown', startAudio, true);
   document.removeEventListener('keydown', startAudio, true);
   audio?.ctx.close().catch(() => {});

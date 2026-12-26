@@ -76,6 +76,10 @@
           <div v-else-if="item.year" class="s">{{ item.year }}</div>
         </div>
         <div v-if="flash" class="flash" role="status">{{ flash }}</div>
+        <div v-if="keysOpen" class="keys" role="dialog" aria-label="Keyboard shortcuts" @click.stop="keysOpen = false">
+          <div class="keys-head">Keyboard shortcuts</div>
+          <div v-for="[k, what] in KEYS" :key="k" class="keys-row"><kbd>{{ k }}</kbd><span>{{ what }}</span></div>
+        </div>
 
         <video
           ref="video"
@@ -932,7 +936,17 @@ function back() {
  * The video has no browser controls any more (they handled Space too, so one
  * press toggled twice), and a focused button keeps its own Space/Enter.
  */
+// The keyboard shortcuts, listed with ? — there is no other way to find them.
+const keysOpen = ref(false);
+const KEYS = [
+  ['Space / K', 'Play or pause'], ['← / J', 'Back 10 s'], ['→ / L', 'Forward 10 s'], ['↑ / ↓', 'Volume'],
+  ['M', 'Mute'], ['F', 'Full screen'], ['C', 'Subtitles on or off'], ['Z / X', 'Subtitles ¼ s earlier / later'],
+  ['A', 'Next audio track'], ['R', 'Picture: fit, fill, zoom, stretch'], ['S', 'Skip intro or credits'],
+  ['N', 'Next episode'], ['?', 'This list'],
+];
+
 function onKey(e) {
+  if (e.key === 'Escape' && keysOpen.value) { keysOpen.value = false; return; }
   if (e.key === 'Escape' && delMenu.value) { delMenu.value = false; return; }
   if (e.ctrlKey || e.metaKey || e.altKey) return;
   if (asking.value || ['INPUT', 'SELECT', 'TEXTAREA'].includes(e.target.tagName) || e.target.isContentEditable) return;
@@ -954,6 +968,7 @@ function onKey(e) {
   else if (k === 'x') nudge(250);
   else if (k === 'n') playNext();
   else if (k === 'r') setCrop(CROP_MODES[(CROP_MODES.indexOf(crop.value) + 1) % CROP_MODES.length]);
+  else if (k === '?') keysOpen.value = !keysOpen.value;
   else if (k === 's' && showSkip.value) skipIntro();
   else if (k === 's' && showSkipCredits.value) skipCredits();
   else if (k === 'a' && audioTracks.value.length > 1) {
@@ -1304,6 +1319,16 @@ watchRef(() => [props.kind, props.id], load);
 .flash {
   position: absolute; top: 50%; left: 50%; transform: translate(-50%, -50%); z-index: 4; pointer-events: none;
   background: rgba(0, 0, 0, .7); color: #fff; font-size: 20px; font-weight: 600; padding: 10px 18px; border-radius: 8px;
+}
+.keys {
+  position: absolute; top: 50%; left: 50%; transform: translate(-50%, -50%); z-index: 6; width: min(380px, calc(100% - 32px));
+  background: rgba(17, 24, 39, .95); border: 1px solid var(--border); border-radius: var(--radius); padding: 14px 16px;
+  color: #fff; font-size: 13px; box-shadow: 0 8px 24px rgba(0, 0, 0, .5); max-height: calc(100% - 32px); overflow-y: auto;
+}
+.keys-head { font-weight: 600; margin-bottom: 8px; }
+.keys-row { display: flex; gap: 12px; padding: 3px 0; }
+.keys-row kbd {
+  min-width: 96px; font-family: ui-monospace, monospace; font-size: 12px; color: var(--muted);
 }
 .notice {
   position: absolute; top: 14px; left: 50%; transform: translateX(-50%); z-index: 2; max-width: min(640px, calc(100% - 32px));

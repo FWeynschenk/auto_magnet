@@ -86,29 +86,63 @@ router.get('/home', wrap((req) => {
   const next = req.user.legacy ? [] : progress.nextUp(req.user.id, 20)
     .map(e => toItem('episode', e.id)).filter(Boolean)
     .map(i => summary(i, prog.get(`episode:${i.id}`)));
-  const recent = db.prepare(`
-    SELECT 'movie' AS kind, id, COALESCE(completed_at, updated_at) AS at FROM movies WHERE status = 'done'
+  const rows = db.prepare(`
+    SELECT 'movie' AS kind, id, NULL AS show_id, COALESCE(completed_at, updated_at) AS at FROM movies WHERE status = 'done'
     UNION ALL
-    SELECT 'episode' AS kind, id, COALESCE(completed_at, added_at) AS at FROM episodes WHERE status = 'done'
-    ORDER BY at DESC LIMIT 24
-  `).all().map(r => toItem(r.kind, r.id)).filter(Boolean).map(i => summary(i, prog.get(`${i.kind}:${i.id}`)));
-  return { continue: cont, nextUp: next, recent };
+    SELECT 'episode' AS kind, id, show_id, COALESCE(completed_at, added_at) AS at FROM episodes WHERE status = 'done'
+    ORDER BY at DESC LIMIT 1000
+  `).all();
+  // Kept as it was for the app; the web groups them (recentGroups).
+  const recent = rows.slice(0, 24).map(r => toItem(r.kind, r.id)).filter(Boolean).map(i => summary(i, prog.get(`${i.kind}:${i.id}`)));
+  return { continue: cont, nextUp: next, recent, recentGroups: groupRecent(rows, prog) };
 }));
+
+/**
+ * Recently added, a show's episodes together: a pack of 72 is one card, not
+ * 72. In order of each one's newest addition. A show with one new episode
+ * stays that episode (playable from the card); more make a group, which opens
+ * the show.
+ */
+function groupRecent(rows, prog, limit = 24) {
+  const out = [];
+  const shows = new Map();   // show_id → group
+  for (const r of rows) {
+    if (out.length >= limit && !(r.kind === 'episode' && shows.has(r.show_id))) continue;
+    if (r.kind === 'movie') { out.push({ r }); continue; }
+    let g = shows.get(r.show_id);
+    if (!g) { g = { show_id: r.show_id, at: r.at, eps: [] }; shows.set(r.show_id, g); out.push({ g }); }
+    g.eps.push(r.id);
+  }
+  return out.slice(0, limit).map(({ r, g }) => {
+    if (r) { const i = media.itemFor('movie', r.id); return i && summary(i, prog.get(`movie:${i.id}`)); }
+    const items = g.eps.map(id => media.itemFor('episode', id)).filter(Boolean);
+    if (!items.length) return null;
+    if (items.length === 1) return summary(items[0], prog.get(`episode:${items[0].id}`));
+    const show = items[0].show;
+    const seasons = [...new Set(items.map(i => i.season))].sort((a, b) => a - b);
+    return {
+      kind: 'group', id: show.id, show_id: show.id, show_title: show.title, title: show.title, poster_url: show.poster_url,
+      count: items.length, seasons, added_at: g.at,
+      unwatched: items.filter(i => !prog.get(`episode:${i.id}`)?.watched).length,
+    };
+  }).filter(Boolean);
+}
 
 router.get('/movies', wrap((req) => {
   const prog = progFor(req);
-  return db.prepare("SELECT id FROM movies WHERE status = 'done' ORDER BY title COLLATE NOCASE").all()
-    .map(r => media.itemFor('movie', r.id)).filter(Boolean)
-    .map(i => summary(i, prog.get(`movie:${i.id}`)));
+  return db.prepare("SELECT id, COALESCE(completed_at, updated_at) AS added_at FROM movies WHERE status = 'done' ORDER BY title COLLATE NOCASE").all()
+    .map(r => ({ r, i: media.itemFor('movie', r.id) })).filter(x => x.i)
+    .map(({ r, i }) => ({ ...summary(i, prog.get(`movie:${i.id}`)), added_at: r.added_at }));
 }));
 
 router.get('/shows', wrap((req) => {
   const uid = req.user.legacy ? -1 : req.user.id;
   return db.prepare(`
-    SELECT s.id, s.title, s.poster_url,
+    SELECT s.id, s.title, s.poster_url, s.first_air_year AS year,
            COUNT(e.id) AS available,
            SUM(CASE WHEN p.watched = 1 THEN 1 ELSE 0 END) AS watched,
-           MAX(COALESCE(e.completed_at, e.added_at)) AS latest
+           MAX(COALESCE(e.completed_at, e.added_at)) AS latest,
+           MAX(p.updated_at) AS last_watched
     FROM shows s JOIN episodes e ON e.show_id = s.id AND e.status = 'done'
     LEFT JOIN playback_progress p ON p.user_id = ? AND p.kind = 'episode' AND p.item_id = e.id
     GROUP BY s.id ORDER BY s.title COLLATE NOCASE
@@ -500,7 +534,8 @@ router.post('/progress/:kind/:id', putProgress);
 router.post('/progress/:kind/:id/watched', wrap((req) => {
   noLegacy(req);
   const { kind, id } = params(req);
-  return progressOf(progress.setWatched(req.user.id, kind, id, req.body?.watched !== false));
+  // reset: unwatched from the beginning (dropped from Continue watching).
+  return progressOf(progress.setWatched(req.user.id, kind, id, req.body?.watched !== false, { reset: !!req.body?.reset }));
 }));
 
 router.post('/shows/:id/watched', wrap((req) => {
@@ -508,8 +543,37 @@ router.post('/shows/:id/watched', wrap((req) => {
   const showId = Number(req.params.id);
   const season = req.body?.season == null ? null : Number(req.body.season);
   const eps = episodes.forShow(showId).filter(e => e.status === 'done' && (season === null || e.season === season));
-  progress.setWatchedMany(req.user.id, eps.map(e => ({ kind: 'episode', id: e.id })), req.body?.watched !== false);
+  const watched = req.body?.watched !== false;
+  // A whole season or show marked unwatched starts over: no half-way points left.
+  progress.setWatchedMany(req.user.id, eps.map(e => ({ kind: 'episode', id: e.id })), watched, { reset: !watched });
   return { updated: eps.length };
+}));
+
+/**
+ * Delete a season (body.season) or a whole show's downloads from disk, as
+ * Delete from disk does for one episode: each one's file, subtitles and web
+ * version; a pack's torrent goes once its last episode has. Nothing of it is
+ * downloaded again (Redo in Shows brings an episode back). One at a time.
+ */
+router.post('/shows/:id/delete', requireAdmin, wrap(async (req) => {
+  const showId = Number(req.params.id);
+  if (!shows.byId(showId)) throw bad('Not found', 404);
+  const season = req.body?.season == null ? null : Number(req.body.season);
+  const eps = episodes.forShow(showId).filter(e => (season === null || e.season === season));
+  const deletion = require('../deletion');
+  let freed = 0, deleted = 0;
+  const failed = [];
+  for (const e of eps.filter(x => x.status === 'done')) {
+    try {
+      freed += (await deletion.deleteEverything('episode', e.id, { by: req.user.username })).freed || 0;
+      deleted++;
+    } catch (err) {
+      failed.push({ season: e.season, episode: e.episode, error: err.message });
+      // Transmission away: the rest would fail the same way.
+      if (err.status === 503) break;
+    }
+  }
+  return { deleted, freed, failed, downloading: eps.filter(x => x.status === 'downloading').length };
 }));
 
 /**

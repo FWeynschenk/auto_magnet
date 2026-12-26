@@ -159,8 +159,11 @@ export const watch = {
   choice:      (kind, id, body)   => req('POST', `${item(kind, id)}/choice`, body, { timeoutMs: 15_000 }),
   deleteAll:   (kind, id)         => req('DELETE', item(kind, id)),
   progress:    (kind, id, body)   => req('PUT',  `/watch/progress/${kind}/${id}`, body),
-  setWatched:  (kind, id, watched) => req('POST', `/watch/progress/${kind}/${id}/watched`, { watched }),
+  setWatched:  (kind, id, watched, { reset = false } = {}) => req('POST', `/watch/progress/${kind}/${id}/watched`, { watched, reset }),
   showWatched: (showId, season, watched) => req('POST', `/watch/shows/${showId}/watched`, { season, watched }),
+  // Admin: a season (or, with season null, the whole show) off the disk. One
+  // episode at a time, so a big pack takes a while.
+  deleteShow:  (showId, season)   => req('POST', `/watch/shows/${showId}/delete`, { season }, { timeoutMs: 10 * 60_000 }),
   // Auto-sync reads the whole soundtrack (a film off a spinning disk: a few
   // minutes); saving and restoring rewrite one small file.
   syncSub:     (kind, id, sub)    => req('POST', `${item(kind, id)}/subtitles/${sub}/sync`, null, { timeoutMs: 10 * 60_000 }),

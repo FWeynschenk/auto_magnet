@@ -9,17 +9,37 @@
         <div>
           <h1>{{ data.show.title }}</h1>
           <div class="muted">{{ availableCount }} episode{{ availableCount === 1 ? '' : 's' }} available
+            <template v-if="availableCount"> · {{ watchedCount }} watched</template>
             <template v-if="data.show.show_status"> · {{ data.show.show_status }}</template></div>
-          <RouterLink v-if="resume" :to="`/play/episode/${resume.id}`" class="btn-primary play-btn">
-            ▶ {{ resume.progress?.position ? 'Resume' : 'Play' }} {{ ep(resume) }}
-          </RouterLink>
+          <div class="head-actions">
+            <RouterLink v-if="resume" :to="`/play/episode/${resume.id}`" class="btn-primary play-btn">
+              ▶ {{ resume.progress?.position ? 'Resume' : 'Play' }} {{ ep(resume) }}
+            </RouterLink>
+            <!-- The whole show at once: watched, start over, or (admins) off the disk. -->
+            <div v-if="availableCount" class="show-menu-wrap">
+              <button class="btn-ghost btn-sm" aria-haspopup="menu" :aria-expanded="menuOpen" :disabled="!!busy" @click="menuOpen = !menuOpen">
+                {{ busy || 'More ▾' }}</button>
+              <div v-if="menuOpen" class="show-menu" role="menu">
+                <button role="menuitem" @click="markShow(true)">Mark whole show watched</button>
+                <button role="menuitem" @click="markShow(false)">Mark whole show unwatched<span>Every episode from the beginning again</span></button>
+                <template v-if="isAdmin">
+                  <button v-if="current?.episodes.some(e => e.status === 'done')" role="menuitem" class="danger" @click="deleteFromDisk(season)">
+                    Delete season {{ season }} from disk<span>{{ seasonDone }} episode{{ seasonDone === 1 ? '' : 's' }} — not downloaded again</span></button>
+                  <button role="menuitem" class="danger" @click="deleteFromDisk(null)">
+                    Delete whole show from disk<span>{{ availableCount }} episode{{ availableCount === 1 ? '' : 's' }} — not downloaded again</span></button>
+                </template>
+              </div>
+            </div>
+          </div>
         </div>
       </div>
 
       <div class="season-tabs">
-        <button v-for="s in data.seasons" :key="s.season" class="btn-ghost btn-sm" :class="{ on: s.season === season }"
-          @click="pickSeason(s.season)">Season {{ s.season }}</button>
-        <button v-if="current && current.episodes.some(e => e.status === 'done')" class="btn-ghost btn-sm mark" @click="markSeason">
+        <button v-for="s in data.seasons" :key="s.season" class="btn-ghost btn-sm" :class="{ on: s.season === season, done: seasonStats(s).all }"
+          :title="seasonStats(s).total ? `${seasonStats(s).watched} of ${seasonStats(s).total} watched` : 'Nothing downloaded yet'"
+          @click="pickSeason(s.season)">Season {{ s.season }}<span v-if="seasonStats(s).total" class="count">{{ seasonStats(s).all ? '✓' : `${seasonStats(s).watched}/${seasonStats(s).total}` }}</span></button>
+        <button v-if="current && current.episodes.some(e => e.status === 'done')" class="btn-ghost btn-sm mark"
+          :title="seasonWatched ? 'Every episode of this season from the beginning again' : ''" @click="markSeason">
           Mark season {{ seasonWatched ? 'unwatched' : 'watched' }}
         </button>
       </div>
@@ -60,7 +80,7 @@
 
 <script setup>
 import { ask } from '../dialog.js';
-import { ref, computed, onMounted } from 'vue';
+import { ref, computed, onMounted, onBeforeUnmount } from 'vue';
 import { watch } from '../api.js';
 import { notifyError, notifySuccess, pushToast } from '../toast.js';
 import { isAdmin } from '../session.js';
@@ -165,6 +185,55 @@ async function toggle(e) {
   } catch (err) { notifyError(err.message); }
 }
 
+// ─── The whole show ──────────────────────────────────────────────────────────
+const menuOpen = ref(false);
+const busy = ref('');
+const watchedCount = computed(() => done.value.filter(e => e.progress?.watched).length);
+const seasonDone = computed(() => current.value?.episodes.filter(e => e.status === 'done').length || 0);
+function seasonStats(s) {
+  const d = s.episodes.filter(e => e.status === 'done');
+  const w = d.filter(e => e.progress?.watched).length;
+  return { total: d.length, watched: w, all: d.length > 0 && w === d.length };
+}
+const gbText = (b) => (b >= 1e9 ? `${(b / 1e9).toFixed(1)} GB` : `${Math.max(1, Math.round((b || 0) / 1e6))} MB`);
+
+async function markShow(watched) {
+  menuOpen.value = false;
+  if (!watched && !(await ask({ title: `Mark all of ${data.value.show.title} unwatched?`, confirmLabel: 'Mark unwatched',
+    message: 'Every episode counts as not watched, and starts from the beginning again — half-way points go too.' }))) return;
+  busy.value = 'Working…';
+  try {
+    const r = await watch.showWatched(Number(props.id), null, watched);
+    notifySuccess(`${r.updated} episode${r.updated === 1 ? '' : 's'} marked ${watched ? 'watched' : 'unwatched'}`);
+    await load();
+  } catch (err) { notifyError(err.message); }
+  finally { busy.value = ''; }
+}
+
+async function deleteFromDisk(s) {
+  menuOpen.value = false;
+  const n = s === null ? availableCount.value : seasonDone.value;
+  const what = s === null ? `all of ${data.value.show.title}` : `season ${s} of ${data.value.show.title}`;
+  if (!(await ask({ title: `Delete ${what} from disk?`, confirmLabel: 'Delete from disk',
+    message: `${n} episode${n === 1 ? '' : 's'}: the files, their subtitles and web versions are removed, and they won't be downloaded again. `
+      + 'A pack seeding in Transmission goes once its last episode does. (Redo in Shows brings an episode back.)' }))) return;
+  busy.value = 'Deleting…';
+  try {
+    const r = await watch.deleteShow(Number(props.id), s);
+    const more = [
+      r.failed?.length ? `${r.failed.length} couldn't be: ${r.failed[0].error}` : '',
+      r.downloading ? `${r.downloading} still downloading, left alone` : '',
+    ].filter(Boolean).join('; ');
+    (r.failed?.length ? notifyError : notifySuccess)(`${r.deleted} episode${r.deleted === 1 ? '' : 's'} deleted — ${gbText(r.freed)} freed${more ? `. ${more}` : ''}`);
+    await load();
+  } catch (err) { notifyError(err.message); }
+  finally { busy.value = ''; }
+}
+// A click elsewhere closes the menu.
+const onDocClick = (e) => { if (menuOpen.value && !e.target.closest?.('.show-menu-wrap')) menuOpen.value = false; };
+onMounted(() => document.addEventListener('click', onDocClick, true));
+onBeforeUnmount(() => document.removeEventListener('click', onDocClick, true));
+
 async function markSeason() {
   try {
     await watch.showWatched(Number(props.id), season.value, !seasonWatched.value);
@@ -182,7 +251,23 @@ onMounted(load);
 h1 { font-size: 24px; margin-bottom: 4px; }
 .muted { color: var(--muted); font-size: 13px; }
 .small { font-size: 12px; }
-.play-btn { display: inline-block; margin-top: 12px; padding: 8px 18px; border-radius: var(--radius); color: #fff; font-weight: 600; }
+.play-btn { display: inline-block; padding: 8px 18px; border-radius: var(--radius); color: #fff; font-weight: 600; }
+.head-actions { display: flex; align-items: center; gap: 10px; margin-top: 12px; flex-wrap: wrap; }
+.show-menu-wrap { position: relative; }
+.show-menu {
+  position: absolute; left: 0; top: calc(100% + 6px); z-index: 10; width: 290px;
+  background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius);
+  display: flex; flex-direction: column; padding: 4px; box-shadow: 0 8px 24px rgba(0, 0, 0, .4);
+}
+.show-menu button {
+  background: transparent; color: var(--text); text-align: left; padding: 8px 10px; border: 0;
+  display: flex; flex-direction: column; gap: 2px; border-radius: 6px; font-size: 13px; cursor: pointer;
+}
+.show-menu button:hover { background: var(--border); opacity: 1; }
+.show-menu button span { font-size: 11px; color: var(--muted); }
+.show-menu .danger { color: var(--red); }
+.season-tabs .count { margin-left: 6px; font-size: 11px; color: var(--muted); }
+.season-tabs .done .count { color: var(--green); }
 .season-tabs { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 14px; }
 .season-tabs .on { color: var(--text); border-color: var(--accent); }
 .season-tabs .mark { margin-left: auto; }
